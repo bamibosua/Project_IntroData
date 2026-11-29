@@ -19,7 +19,13 @@ from pathlib import Path
 import re
 import tempfile
 import uuid
+from contextvars import ContextVar
 from typing import Any
+
+if __package__:
+    from .source_repairs import apply_source_repairs
+else:
+    from source_repairs import apply_source_repairs
 
 MATH_ENVS = {"equation", "equation*", "displaymath", "math", "align", "align*",
              "aligned", "gather", "gather*", "gathered", "multline", "multline*",
@@ -27,17 +33,31 @@ MATH_ENVS = {"equation", "equation*", "displaymath", "math", "align", "align*",
              "alignat", "alignat*", "alignedat", "IEEEeqnarray", "IEEEeqnarray*",
              "IEEEeqnarraybox", "IEEEeqnarraybox*"}
 BLOCK_MATH_ENVS = MATH_ENVS - {"math"}
-FLOAT_ENVS = {"figure", "figure*", "wrapfigure", "wrapfigure*", "table", "table*", "longtable", "tabular", "tabular*"}
+FLOAT_ENVS = {"figure", "figure*", "wrapfigure", "wrapfigure*", "table", "table*", "longtable",
+              "tabular", "tabular*", "tabularx", "tabulary"}
 ALGORITHM_ENVS = {'algorithm', 'algorithm*', 'algorithmic', 'algorithmicx'}
 LIST_ENVS = {"itemize", "enumerate", "description"}
-OPAQUE_ENVS = {"verbatim", "verbatim*", "lstlisting", "minted"}
+OPAQUE_ENVS = {"verbatim", "verbatim*", "lstlisting", "minted", "Verbatim", "Verbatim*",
+               "BVerbatim", "LVerbatim", "SaveVerbatim", "Highlighting"}
+_EXTRA_OPAQUE = ContextVar('cleanup_opaque_environments', default=frozenset())
+_PAREN_ALIASES = ContextVar('cleanup_parenthesis_aliases', default={})
+_IGNORED_ENVS = ContextVar('cleanup_ignored_environments', default=frozenset())
+_EXTRA_PROSE = ContextVar('cleanup_prose_environments', default=frozenset())
+_EXTRA_BOXES = ContextVar('cleanup_box_environments', default=frozenset())
+
+
+def opaque_envs():
+    extra = _EXTRA_OPAQUE.get()
+    return OPAQUE_ENVS | extra | _IGNORED_ENVS.get()
 STYLE_WRAPPERS = {"emph", "textbf", "textit", "textsc", "texttt", "textsf", "textrm",
                   "textnormal", "underline", "mbox", "textup", "textsl", "textmd"}
 STYLE_STANDALONE = {"centering", "raggedright", "raggedleft", "noindent", "smallskip",
                     "medskip", "bigskip", "toprule", "midrule", "bottomrule", "hline",
                     "newpage", "clearpage", "pagebreak", "bfseries", "itshape", "slshape",
                     "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE"}
-SKIP_MACROS = {"maketitle", "tableofcontents", "bibliography", "bibliographystyle", "pacs", "keywords", "appendix"}
+LAYOUT_SPACE_COMMANDS = {'onecolumn', 'twocolumn', 'cleardoublepage', 'vfill', 'hfill'}
+STYLE_STANDALONE |= LAYOUT_SPACE_COMMANDS
+SKIP_MACROS = {"maketitle", "tableofcontents", "bibliography", "bibliographystyle", "pacs", "keywords", "appendix", "index"}
 ABBR_RE = re.compile(r"\b(?:i\.e|e\.g|et\s+al|Fig|Figs|Eq|Eqs|Sec|Secs|Ch|Dr|Mr|Mrs|Ms|Prof|vs|cf|No|Ref|Refs|Vol|approx)\.", re.I)
 LATEX_ET_AL_RE = re.compile(r"\bet\s+al\.", re.I)
 PHYS_REV_RE = re.compile(r"\bPhys\.\s+Rev\.")
@@ -76,6 +96,38 @@ PROSE_ENVS = {'abstract', 'center', 'flushleft', 'flushright', 'document',
               'titlepage', 'keywords', 'IEEEkeywords', 'MSC', 'subequations',
               'widetext', 'theorem', 'lemma', 'proof', 'corollary', 'assumption',
               'notation', 'definition', 'remark', 'proposition', 'example', 'claim', 'appendices'}
+PROSE_ENVS |= {'quote', 'quotation', 'displayquote', 'acknowledgments',
+               'acknowledgements', 'acknowledgement', 'acks', 'IEEEproof',
+               'small', 'footnotesize', 'scriptsize', 'samepage', 'sloppypar'}
+BOX_ENVS = {'tcolorbox', 'mdframed', 'framed', 'minipage', 'spacing',
+            'multicols', 'multicols*', 'adjustwidth', 'adjustwidth*', 'landscape'}
+
+
+def prose_envs():
+    return PROSE_ENVS | _EXTRA_PROSE.get()
+
+
+def box_open_end(text: str, start: int) -> int | None:
+    """Consume a known layout wrapper signature, preserving its body."""
+    env = ENV_RE.match(text, start)
+    if not env or env.group(1) != 'begin' or env.group(2) not in BOX_ENVS | _EXTRA_BOXES.get():
+        return None
+    name = env.group(2)
+    j = env.end()
+    for _ in range(3 if name == 'minipage' else 1):
+        gap = j
+        while gap < len(text) and text[gap].isspace(): gap += 1
+        option = arg_at(text, gap, '[', ']')
+        if option is None: break
+        j = option[1]
+    required = 2 if name.startswith('adjustwidth') else int(name in {'minipage', 'spacing', 'multicols', 'multicols*'})
+    for _ in range(required):
+        gap = j
+        while gap < len(text) and text[gap].isspace(): gap += 1
+        arg = arg_at(text, gap)
+        if arg is None: return None
+        j = arg[1]
+    return j
 LENGTH_COMMANDS = {'setlength', 'addtolength', 'setcounter', 'addtocounter'}
 DOCUMENT_BEGIN_RE = re.compile(r'\\begin\s*\{document\}')
 DOCUMENT_SCAN_RE = re.compile(r'[\\%{}]')
@@ -88,6 +140,15 @@ ROOT_METADATA_OPTIONS = {
     'affiliation': 1, 'institute': 0, 'email': 1,
     'documentclass': 1, 'usepackage': 1, 'RequirePackage': 1,
 }
+# Explicit page-header/footer signatures: (optional arguments, required groups).
+# These commands are layout metadata, even when set after a section heading.
+HEADER_SIGNATURES = {
+    **dict.fromkeys(('authorrunning', 'titlerunning', 'runningauthor', 'runningtitle',
+                     'shortauthors', 'shorttitle', 'markright'), (0, 1)),
+    'markboth': (0, 2),
+    **dict.fromkeys(('fancyhead', 'fancyfoot', 'fancyhf',
+                     'lhead', 'chead', 'rhead', 'lfoot', 'cfoot', 'rfoot'), (1, 1)),
+}
 # Only commands with a known signature may consume leading square brackets.
 # In particular, \in[-2L,0) and \left[... are mathematical intervals, not options.
 OPTIONAL_MACRO_ARGS = {
@@ -98,6 +159,7 @@ OPTIONAL_MACRO_ARGS = {
     'chapter': 1, 'part': 1, 'paragraph': 1, 'subparagraph': 1,
     '\\': 1,
 }
+TABLE_COLUMN_ENVS = {'tabular', 'tabular*', 'tabularx', 'tabulary', 'longtable', 'array'}
 
 
 
@@ -126,10 +188,25 @@ def definition_end(text: str, start: int) -> int | None:
     return body[1] if body else None
 
 
+def header_command_end(text: str, start: int) -> int | None:
+    """Skip only complete known header/footer commands, never following prose."""
+    command = CMD_RE.match(text, start)
+    if not command or command.group(1) not in HEADER_SIGNATURES: return None
+    optional, required = HEADER_SIGNATURES[command.group(1)]
+    return command_args_end(text, command.end(), optional=optional, required=required)
+
+
 def layout_command_end(text: str, start: int) -> int | None:
     """Recognize complete layout assignments without consuming following prose."""
     command = CMD_RE.match(text, start)
-    if not command or command.group(1) not in LENGTH_COMMANDS: return None
+    if not command: return None
+    name = command.group(1)
+    if name in {'pagestyle', 'thispagestyle', 'pagenumbering', 'enlargethispage', 'newgeometry'}:
+        return command_args_end(text, command.end(), optional=0, required=1)
+    if name in {'pagebreak', 'nopagebreak'}:
+        return command_args_end(text, command.end(), optional=1, required=0)
+    if name == 'restoregeometry': return command.end()
+    if name not in LENGTH_COMMANDS: return None
     j = command.end()
     for index in range(2):
         while j < len(text) and text[j].isspace(): j += 1
@@ -157,6 +234,8 @@ def math_aliases(tex: str, document_start: int | None = None) -> dict[str, str]:
     i = 0
     while i < len(preamble):
         end = verb_end(preamble, i) if preamble[i] == '\\' else None
+        if end is None and preamble[i] == '\\':
+            end = metadata_end(preamble, i)
         if end is not None:
             i = end; continue
         match = DEFINITION_RE.match(preamble, i)
@@ -256,6 +335,8 @@ def expand_declaration_aliases(text: str, aliases: dict[str, str]) -> str:
         if (run := PROSE_RUN_RE.match(text, i)) is not None:
             out.append(run.group()); i = run.end(); continue
         end = verb_end(text, i) if text[i] == '\\' else None
+        if end is None and text[i] == '\\':
+            end = metadata_end(text, i)
         if end is not None:
             out.append(text[i:end]); i = end; continue
         declaration = definition_end(text, i)
@@ -286,6 +367,8 @@ def expand_math_aliases(text: str, aliases: dict[str, str]) -> str:
         if (run := PROSE_RUN_RE.match(text, i)) is not None:
             out.append(run.group()); i = run.end(); continue
         end = verb_end(text, i) if text[i] == '\\' else None
+        if end is None and text[i] == '\\':
+            end = metadata_end(text, i)
         if end is not None:
             out.append(text[i:end]); i = end; continue
         declaration = definition_end(text, i)
@@ -294,6 +377,98 @@ def expand_math_aliases(text: str, aliases: dict[str, str]) -> str:
         token = MACRO_RE.match(text, i)
         if token:
             out.append(aliases.get(token.group(), token.group())); i = token.end()
+        else:
+            out.append(text[i]); i += 1
+    return ''.join(out)
+
+
+def math_closing_macros(tex: str) -> dict[str, str]:
+    r"""Read explicit one-argument label+end definitions, without executing TeX.
+
+    Only the exact signature \label{#1}\end{math-environment} is supported.
+    Defaults, delimited arguments, other bodies and conflicting redefinitions
+    remain unresolved. A command's spelling alone never establishes its role.
+    """
+    if not re.search(r'\\label\s*\{#1\}\s*\\end\s*\{', tex): return {}
+    definitions: dict[str, str | None] = {}
+    conflicts: set[str] = set()
+    text = strip_comments(tex)
+    i = 0
+    while i < len(text):
+        if (run := PROSE_RUN_RE.match(text, i)) is not None:
+            i = run.end(); continue
+        literal = verb_end(text, i) if text[i] == '\\' else None
+        if literal is None and text[i] == '\\':
+            literal = metadata_end(text, i)
+        if literal is not None:
+            i = literal; continue
+        declaration = BODY_DEFINITION_RE.match(text, i)
+        end = definition_end(text, i)
+        if not declaration or end is None:
+            token = MACRO_RE.match(text, i)
+            i = token.end() if token else i + 1
+            continue
+        j = declaration.end()
+        name_arg = arg_at(text, j)
+        if name_arg:
+            name, j = name_arg
+            name = name.strip()
+        else:
+            token = MACRO_RE.match(text, j)
+            if not token:
+                i = end; continue
+            name, j = token.group(), token.end()
+        while j < end and text[j].isspace(): j += 1
+        is_def = bool(re.fullmatch(r'\\(?:def|gdef|edef|xdef)\s*', declaration.group()))
+        if is_def:
+            brace = text.find('{', j, end)
+            valid_parameter = brace >= 0 and text[j:brace].strip() == '#1'
+            j = brace if brace >= 0 else end
+        else:
+            option = arg_at(text, j, '[', ']')
+            valid_parameter = option is not None and option[0].strip() == '1'
+            if option: j = option[1]
+            while j < end and text[j].isspace(): j += 1
+        body = arg_at(text, j)
+        value = None
+        if valid_parameter and body:
+            closing = re.fullmatch(r'\s*\\label\s*\{#1\}\s*\\end\s*\{([A-Za-z0-9*@_-]+)\}\s*', body[0])
+            if closing and closing.group(1) in MATH_ENVS:
+                value = body[0]
+        if re.fullmatch(r'\\[A-Za-z@]+', name):
+            if declaration.group().lstrip().startswith(r'\providecommand') and name in definitions:
+                i = end; continue
+            if name in definitions and definitions[name] != value:
+                conflicts.add(name)
+            definitions[name] = value
+        i = end
+    return {name: body for name, body in definitions.items() if body is not None and name not in conflicts}
+
+
+def expand_math_closers(text: str, aliases: dict[str, str]) -> str:
+    """Substitute a balanced label argument only in verified closing macros."""
+    if not aliases: return text
+    out = []
+    i = 0
+    while i < len(text):
+        if (run := PROSE_RUN_RE.match(text, i)) is not None:
+            out.append(run.group()); i = run.end(); continue
+        literal = verb_end(text, i) if text[i] == '\\' else None
+        opaque = metadata_end(text, i) if text[i] == '\\' else None
+        declaration = definition_end(text, i)
+        end = literal or opaque or declaration
+        if end is not None:
+            out.append(text[i:end]); i = end; continue
+        token = MACRO_RE.match(text, i)
+        if token:
+            if token.group() in aliases:
+                j = token.end()
+                while j < len(text) and text[j].isspace(): j += 1
+                argument = arg_at(text, j)
+                if argument:
+                    out.append(aliases[token.group()].replace('#1', argument[0]))
+                    i = argument[1]; continue
+            out.append(token.group()); i = token.end()
         else:
             out.append(text[i]); i += 1
     return ''.join(out)
@@ -369,7 +544,7 @@ def find_env_end(text: str, start: int, env: str) -> tuple[int, int] | None:
         return None
     # Literal environments terminate at their actual closing marker. Their
     # contents must not recursively interpret TeX commands or nested begins.
-    if env in OPAQUE_ENVS:
+    if env in opaque_envs() or env == 'tikzpicture':
         ending = re.search(r'\\end\{' + re.escape(env) + r'\}', text[begin.end():])
         return ((begin.end() + ending.start(), begin.end() + ending.end())
                 if ending else None)
@@ -389,6 +564,8 @@ def find_env_end(text: str, start: int, env: str) -> tuple[int, int] | None:
         if literal is not None:
             i = literal; continue
         token = ENV_RE.match(text, i)
+        if env == 'equation*' and depth == 1 and text.startswith(r'\]', i):
+            return i, i + 2
         if token:
             if token.group(2) == env:
                 depth += 1 if token.group(1) == 'begin' else -1
@@ -415,6 +592,12 @@ def macro_end(text: str, start: int) -> int:
             break
         arg = arg_at(text, gap, opening, '}' if opening == '{' else ']')
         if not arg: break
+        if command == '\\' and opening == '[':
+            # Row breaks accept a length, not a mathematical interval on the
+            # following row. Never skip an arbitrary bracket group across ends.
+            length = r'(?:[+-]?(?:\d+(?:[.,]\d*)?|\.\d+)\s*)?(?:pt|pc|in|bp|cm|mm|dd|cc|sp|ex|em|mu|\\[A-Za-z@]+)'
+            if not re.fullmatch(r'\s*' + length + r'\s*', arg[0]):
+                break
         # An interval after a required argument is not another optional argument.
         optional = optional - 1 if opening == '[' else 0
         end = arg[1]
@@ -436,6 +619,21 @@ def command_args_end(text: str, start: int, *, optional: int, required: int) -> 
                 break
             i = arg[1]
     return i
+
+
+def metadata_end(text: str, start: int) -> int | None:
+    """Shield citation identifiers and table column specifications from math scans."""
+    citation = CITATION_RE.match(text, start)
+    if citation:
+        return command_args_end(text, citation.end(), optional=2, required=1)
+    env = ENV_RE.match(text, start)
+    if not env or env.group(1) != 'begin' or env.group(2) not in TABLE_COLUMN_ENVS:
+        return None
+    j = env.end()
+    if env.group(2) in {'tabular*', 'tabularx', 'tabulary'}:
+        j = command_args_end(text, j, optional=0, required=1)
+        if j is None: return None
+    return command_args_end(text, j, optional=1, required=1)
 
 
 def document_boundary(text: str) -> tuple[int, int] | None:
@@ -473,13 +671,55 @@ def document_boundary(text: str) -> tuple[int, int] | None:
     return None
 
 
+def discarded_end(text: str, i: int) -> int | None:
+    """Recognize declared comment environments and complete literal false blocks.
+
+    False blocks with an active else branch or unknown conditional nesting are
+    deliberately left unresolved. This is not a general TeX interpreter.
+    """
+    env = ENV_RE.match(text, i)
+    if env and env.group(1) == 'begin' and env.group(2) in _IGNORED_ENVS.get():
+        end = find_env_end(text, i, env.group(2))
+        return end[1] if end else None
+    opener = MACRO_RE.match(text, i)
+    if not opener or opener.group() != r'\iffalse': return None
+    depth = 1
+    pos = opener.end()
+    while (control := CONTROL_RE.search(text, pos)) is not None:
+        pos = control.start()
+        if text[pos] == '%':
+            end = LINE_END_RE.search(text, pos)
+            pos = end.end() if end else len(text)
+            continue
+        token = MACRO_RE.match(text, pos)
+        if token is None:
+            pos += 1; continue
+        name = token.group()
+        pos = token.end()
+        if name.startswith(r'\if'):
+            if name not in {r'\iffalse', r'\iftrue', r'\if', r'\ifcat', r'\ifnum',
+                            r'\ifdim', r'\ifodd', r'\ifvmode', r'\ifhmode', r'\ifmmode',
+                            r'\ifinner', r'\ifvoid', r'\ifhbox', r'\ifvbox', r'\ifx',
+                            r'\ifeof', r'\ifcase', r'\ifdefined', r'\ifcsname', r'\iffontchar'}:
+                return None
+            depth += 1
+        elif name in {r'\else', r'\or'} and depth == 1:
+            return None
+        elif name == r'\fi':
+            depth -= 1
+            if depth == 0: return pos
+    return None
+
+
 def verb_end(text: str, i: int) -> int | None:
+    discarded = discarded_end(text, i)
+    if discarded is not None: return discarded
     m = VERB_RE.match(text, i)
     if m:
         end = text.find(m.group(1), m.end())
         return end+1 if end >= 0 else None
     m = ENV_RE.match(text, i)
-    if m and m.group(1) == "begin" and m.group(2) in OPAQUE_ENVS:
+    if m and m.group(1) == "begin" and (m.group(2) in opaque_envs() or m.group(2) == 'tikzpicture'):
         end = find_env_end(text, i, m.group(2))
         return end[1] if end else None
     return None
@@ -606,8 +846,20 @@ def canonical_ieee_math(form: str, body: str) -> str:
 
 
 def canonical_math(form: str, body: str) -> tuple[str, str]:
-    body = extract_labels(body)[0].strip()
+    body = extract_labels(body)[0].lstrip()
+    # Preserve an explicit trailing control-space (\ ). Bare rstrip would
+    # turn it into a dangling backslash that escapes our closing dollar.
+    trim = len(body)
+    while trim and body[trim - 1].isspace() and not escaped(body, trim - 1):
+        trim -= 1
+    body = body[:trim]
+    if body and body[-1].isspace() and escaped(body, len(body) - 1):
+        # TeX treats a tab/endline after a backslash as control-space too.
+        # Use a literal space so a block wrapper cannot create a blank line.
+        body = body[:-1] + ' '
     if form == "inline":
+        if not body:
+            return 'inline', ''
         return "inline", "$" + body + "$"
     # Math-mode wrapping preserves the syntax of aligned/gathered expressions.
     base = form.rstrip("*")
@@ -636,14 +888,24 @@ def canonical_math(form: str, body: str) -> tuple[str, str]:
 def _clean_text_segment(text: str) -> str:
     """Conservative semantic cleanup without altering unknown/macro math syntax."""
     out = []
-    table_layout = bool(re.search(r'\\begin\{(?:tabular\*?|longtable)\}', text))
+    table_layout = bool(re.search(r'\\begin\s*\{(?:tabular\*?|tabularx|tabulary|longtable)\}', text))
     i = 0
     while i < len(text):
         if text[i] not in "\\${}":
             run = TEXT_RUN_RE.match(text, i)
             out.append(run.group()); i = run.end(); continue
+        if (end := discarded_end(text, i)) is not None:
+            out.append(' '); i = end; continue
         if (end := verb_end(text, i)) is not None:
             out.append(text[i:end]); i = end; continue
+        if text[i] == '\\' and (end := metadata_end(text, i)) is not None:
+            out.append(text[i:end]); i = end; continue
+        if (end := header_command_end(text, i)) is not None:
+            out.append(' '); i = end; continue
+        if table_layout and text.startswith('$$', i) and re.match(r'[ \t]*(?:&|\\\\)', text[i+2:]):
+            prefix = text[:i].rstrip(' \t')
+            if not prefix or prefix.endswith(('\n', '&', '}', r'\\')):
+                i += 2; continue
         if (math := math_token(text, i)) is not None:
             end, kind, body = math
             out.append(canonical_math(kind, body)[1]); i = end; continue
@@ -655,7 +917,9 @@ def _clean_text_segment(text: str) -> str:
             i += 1; continue
         env = ENV_RE.match(text, i)
         if env:
-            if env.group(2).rstrip('*') in PROSE_ENVS:
+            if env.group(1) == 'begin' and (box_end := box_open_end(text, i)) is not None:
+                out.append(' '); i = box_end; continue
+            if env.group(2).rstrip('*') in prose_envs() or (env.group(1) == 'end' and env.group(2) in BOX_ENVS | _EXTRA_BOXES.get()):
                 out.append(' '); i = env.end(); continue
             out.append(env.group()); i = env.end()
             if env.group(1) == 'begin' and env.group(2) in FLOAT_ENVS | ALGORITHM_ENVS:
@@ -685,6 +949,22 @@ def _clean_text_segment(text: str) -> str:
                 out.append(text[i:i+2]); i += 2; continue
             out.append(text[i]); i += 1; continue
         cmd = m.group(1); j = m.end()
+        if cmd in {'scalebox', 'resizebox'}:
+            # These layout boxes contain rendered content in their final
+            # argument. Clean that argument too, including nested tables.
+            args = []
+            cursor = j
+            for _ in range(2 if cmd == 'scalebox' else 3):
+                gap = cursor
+                while gap < len(text) and text[gap].isspace(): gap += 1
+                arg = arg_at(text, gap)
+                if arg is None: break
+                args.append((gap, arg))
+                cursor = arg[1]
+            if len(args) == (2 if cmd == 'scalebox' else 3):
+                gap, arg = args[-1]
+                out.append(text[i:gap+1] + _clean_text_segment(arg[0]) + '}')
+                i = cursor; continue
         if cmd in {'caption', 'footnote', 'title', 'author', 'thanks'}:
             pieces = [text[i:j]]
             while j < len(text):
@@ -701,7 +981,7 @@ def _clean_text_segment(text: str) -> str:
         if cmd in STYLE_WRAPPERS | {'textcolor', 'label', 'index', 'vspace', 'hspace', 'cline'}:
             while j < len(text) and text[j].isspace(): j += 1
         if cmd in STYLE_STANDALONE:
-            out.append(" " if cmd in {"noindent", "smallskip", "medskip", "bigskip", "newpage", "clearpage"} else "")
+            out.append(" " if cmd in {"noindent", "smallskip", "medskip", "bigskip", "newpage", "clearpage"} | LAYOUT_SPACE_COMMANDS else "")
             i = j; continue
         if cmd in STYLE_WRAPPERS and j < len(text) and text[j] == "{":
             arg = arg_at(text, j)
@@ -746,8 +1026,44 @@ def _squash_prose(text: str) -> str:
     return text.strip()
 
 
+def rendered_tex(text: str) -> str:
+    r"""Select the printed argument of \texorpdfstring, excluding PDF metadata."""
+    if r'\texorpdfstring' not in text and r'\twocolumn' not in text: return text
+    out = []
+    i = 0
+    while i < len(text):
+        if text[i] != '\\':
+            out.append(text[i]); i += 1; continue
+        end = verb_end(text, i) or definition_end(text, i) or metadata_end(text, i)
+        if end is not None:
+            out.append(text[i:end]); i = end; continue
+        token = MACRO_RE.match(text, i)
+        if token and token.group() == r'\twocolumn':
+            j = token.end()
+            while j < len(text) and text[j].isspace(): j += 1
+            printed = arg_at(text, j, '[', ']')
+            if printed:
+                out.append(' ' + rendered_tex(printed[0]) + ' ')
+                i = printed[1]; continue
+        if token and token.group() == r'\texorpdfstring':
+            j = token.end()
+            while j < len(text) and text[j].isspace(): j += 1
+            printed = arg_at(text, j)
+            if printed:
+                j = printed[1]
+                while j < len(text) and text[j].isspace(): j += 1
+                bookmark = arg_at(text, j)
+                if bookmark:
+                    out.append(rendered_tex(printed[0])); i = bookmark[1]; continue
+        end = token.end() if token else i + 1
+        out.append(text[i:end]); i = end
+    return ''.join(out)
+
+
 def normalize_text(text: str) -> str:
     """Normalize prose spacing without collapsing math/verbatim payloads."""
+    text = rendered_tex(text)
+    text = expand_math_aliases(text, _PAREN_ALIASES.get())
     clean = _clean_text_segment(strip_comments(text))
     parts = []
     prose = []
@@ -756,6 +1072,8 @@ def normalize_text(text: str) -> str:
         if (run := PROSE_RUN_RE.match(clean, i)) is not None:
             prose.append(run.group()); i = run.end(); continue
         end = verb_end(clean, i) if clean[i] == '\\' else None
+        if end is None and clean[i] == '\\':
+            end = metadata_end(clean, i)
         if end is None and (token := math_token(clean, i)) is not None:
             end = token[0]
         if end is not None:
@@ -873,6 +1191,36 @@ def sentence_split(text: str) -> list[str]:
     return result
 
 
+def paragraph_chunks(text: str) -> list[str]:
+    """Blank lines split prose only, never a complete formula/literal/macro."""
+    boundary = re.compile(r'\\|\$|\n[ \t\r]*\n')
+    parts = []
+    start = i = 0
+    while (match := boundary.search(text, i)) is not None:
+        i = match.start()
+        if text[i] == '\n':
+            parts.append(text[start:i])
+            start = i = match.end()
+            continue
+        end = verb_end(text, i) if text[i] == '\\' else None
+        if end is None:
+            math = math_token(text, i)
+            if math is not None: end = math[0]
+        if end is None and text[i] == '\\':
+            # Ordinary prose commands can contain several paragraphs. Protect
+            # declarations/metadata, but do not swallow the whole prose argument.
+            end = definition_end(text, i) or metadata_end(text, i)
+            index = re.match(r'\\index(?![A-Za-z@])', text[i:])
+            if end is None and index:
+                end = command_args_end(text, i + index.end(), optional=0, required=1)
+            if end is None:
+                token = MACRO_RE.match(text, i)
+                if token: end = token.end()
+        i = end if end is not None else i + 1
+    parts.append(text[start:])
+    return parts
+
+
 class _Builder:
     def __init__(self, outline: dict[str, Any]):
         self.outline = outline
@@ -884,6 +1232,8 @@ class _Builder:
         self.generated_index = 0
         self.diagnostics: list[str] = []
         self.macro_definitions: list[dict[str, Any]] = []
+        self.source_repairs: list[dict[str, Any]] = []
+        self.heading_text: dict[str, str] = {}
 
     def add(self, kind: str, parent: str, content: str = "", subtype: str | None = None,
             source_segment_span: list[int] | None = None,
@@ -927,6 +1277,10 @@ class _Builder:
         i = 0
         while i < len(inside):
             literal_end = verb_end(inside, i) if inside[i] == '\\' else None
+            opaque_end = (metadata_end(inside, i)
+                          if inside[i] == '\\' and CITATION_RE.match(inside, i) else None)
+            if opaque_end is not None:
+                i = opaque_end; continue
             math = math_token(inside, i)
             if literal_end is not None or math is not None:
                 i = literal_end if literal_end is not None else math[0]
@@ -973,7 +1327,7 @@ class _Builder:
     def consume(self, parent: str, text: str, origin: list[int]) -> None:
         """Scan prose/paragraphs, math blocks, floats and lists in source order."""
         if not text or not text.strip(): return
-        text = strip_comments(text)
+        text = rendered_tex(strip_comments(text))
         # Paragraphs require genuine blank lines (not physical LaTeX line wraps).
         chunks: list[str] = []
 
@@ -981,7 +1335,7 @@ class _Builder:
             if chunks:
                 part = "".join(chunks)
                 chunks.clear()
-                for paragraph in re.split(r'\n\s*\n', part):
+                for paragraph in paragraph_chunks(part):
                     if paragraph.strip(): self.make_paragraph(parent, paragraph, origin)
 
         i = 0
@@ -992,8 +1346,10 @@ class _Builder:
             # as the start of an environment or another control word.
             if text.startswith('\\\\', i):
                 chunks.append(text[i:i+2]); i += 2; continue
+            if (end := discarded_end(text, i)) is not None:
+                chunks.append(' '); i = end; continue
             opaque = ENV_RE.match(text, i)
-            if opaque and opaque.group(1) == 'begin' and opaque.group(2) in OPAQUE_ENVS:
+            if opaque and opaque.group(1) == 'begin' and opaque.group(2) in opaque_envs():
                 ending = find_env_end(text, i, opaque.group(2))
                 if ending:
                     flush()
@@ -1003,11 +1359,16 @@ class _Builder:
                     i = ending[1]; continue
             if text[i] == "\\" and (end := verb_end(text, i)) is not None:
                 chunks.append(text[i:end]); i = end; continue
+            if (text[i] == '\\' and CITATION_RE.match(text, i)
+                    and (end := metadata_end(text, i)) is not None):
+                chunks.append(text[i:end]); i = end; continue
             declaration = definition_end(text, i)
             if declaration is not None:
                 self.macro_definitions.append({'source': text[i:declaration],
                                                'source_segment_span': origin})
                 chunks.append(' '); i = declaration; continue
+            if (end := header_command_end(text, i)) is not None:
+                chunks.append(' '); i = end; continue
             layout_end = layout_command_end(text, i)
             if layout_end is not None:
                 chunks.append(' '); i = layout_end; continue
@@ -1047,7 +1408,9 @@ class _Builder:
                                      source_segment_span=origin, labels=extract_labels(blob)[1])
                         i = end[1]; continue
                     self.diagnostics.append(f'Unclosed {env} environment in segment {origin}')
-                if env.rstrip('*') in PROSE_ENVS:
+                if (box_end := box_open_end(text, i)) is not None:
+                    flush(); i = box_end; continue
+                if env.rstrip('*') in prose_envs():
                     flush()
                     i = m.end()
                     # An optional theorem/proof title is semantic text.
@@ -1057,7 +1420,7 @@ class _Builder:
                     if title:
                         chunks.append(title[0] + ': '); i = title[1]
                     continue
-            if m and m.group(1) == 'end' and m.group(2).rstrip('*') in PROSE_ENVS:
+            if m and m.group(1) == 'end' and (m.group(2).rstrip('*') in prose_envs() or m.group(2) in BOX_ENVS | _EXTRA_BOXES.get()):
                 flush(); i = m.end(); continue
             cmd = CMD_RE.match(text, i)
             if cmd and parent == self.root and cmd.group(1) in ROOT_METADATA_OPTIONS:
@@ -1115,7 +1478,8 @@ class _Builder:
                                     'aggregate' if node['kind'] in {'paragraph', 'list', 'item'} else 'title')
             # The output table needs a string content even on non-leaf nodes.
             if node['kind'] == 'heading':
-                node['content'] = normalize_text(node.get('title_raw', node.get('content', '')))
+                node['content'] = normalize_text(self.heading_text.get(
+                    node['node_id'], node.get('title_raw', node.get('content', ''))))
             elif node['kind'] == 'document':
                 node['content'] = f"Version {self.outline['version']} root"
             if 'order' in node: node['outline_order'] = node['order']
@@ -1128,6 +1492,8 @@ class _Builder:
         out['source_stage'] = self.outline.get('stage', 'outline')
         out['nodes'] = self.nodes
         out['macro_definitions'] = self.macro_definitions
+        if self.source_repairs:
+            out['source_repairs'] = self.source_repairs
         out['source_merged_length'] = merged_length
         out['leaf_counts'] = {k: self.counts[k] for k in ('sentence', 'block_formula', 'figure', 'table')}
         out['total_leaves'] = sum(out['leaf_counts'].values())
@@ -1178,7 +1544,7 @@ def validate_outline(outline: dict[str, Any], merged_length: int) -> None:
         previous_end = b
 
 
-def transform(merged: str | None, outline: dict[str, Any]) -> dict[str, Any]:
+def _transform(merged: str | None, outline: dict[str, Any]) -> dict[str, Any]:
     """Transform one publication version. No deduplication across versions."""
     for required in ('publication_key', 'version', 'status', 'root_node_id', 'nodes', 'body_segments'):
         if required not in outline: raise ValueError(f'Missing outline field: {required}')
@@ -1197,11 +1563,27 @@ def transform(merged: str | None, outline: dict[str, Any]) -> dict[str, Any]:
     actual_hash = hashlib.sha256(merged.encode('utf-8')).hexdigest()
     if outline.get('merged_sha256') and actual_hash != outline['merged_sha256']:
         raise ValueError('merged.tex SHA256 differs from outline.json: mismatched input pair')
+    # A few verified corrections occur in heading arguments rather than body
+    # segments. Keep title_raw untouched and record exact original coordinates.
+    for node in builder.nodes:
+        if node.get('kind') != 'heading': continue
+        title = node.get('title_raw', node.get('content', ''))
+        span = node.get('span')
+        if not title or not span: continue
+        position = merged.find(title, span[0], span[1])
+        if position < 0: continue
+        fixed, repairs = apply_source_repairs(title, outline['publication_key'],
+                                             outline['version'], position)
+        if repairs:
+            builder.heading_text[node['node_id']] = fixed
+            builder.source_repairs.extend(repairs)
+            builder.diagnostics.extend('Applied source repair: ' + r['code'] for r in repairs)
     # Reference headings and their descendants are excluded; starred appendix
     # and acknowledgement headings remain ordinary hierarchy components.
     excluded = {n['node_id'] for n in builder.nodes
                 if n.get('kind') == 'heading' and
-                normalize_text(n.get('title_raw', n.get('content', ''))).casefold().rstrip(' \t\n:.;!?：')
+                normalize_text(builder.heading_text.get(
+                    n['node_id'], n.get('title_raw', n.get('content', '')))).casefold().rstrip(' \t\n:.;!?：')
                 in {'references', 'bibliography', 'references and notes', 'literature cited', 'works cited'}}
     children: dict[str, list[str]] = {}
     for node in builder.nodes:
@@ -1221,7 +1603,10 @@ def transform(merged: str | None, outline: dict[str, Any]) -> dict[str, Any]:
         # declarations too, without ever treating their bodies as live formulas.
         aliases = math_aliases(expanded, len(expanded))
     else:
+        expanded = merged
         aliases = math_aliases(merged, boundary[0] if boundary else len(merged))
+    closers = math_closing_macros(expanded)
+    aliases.update(_PAREN_ALIASES.get())
     for seg in outline['body_segments']:
         parent = seg['parent_id']
         if parent in excluded: continue
@@ -1232,9 +1617,310 @@ def transform(merged: str | None, outline: dict[str, Any]) -> dict[str, Any]:
         # normalized slice. Retain the upstream segment span as provenance.
         start = max(a, boundary[1]) if boundary and parent == builder.root else a
         if start < b:
-            segment = expand_declaration_aliases(merged[start:b], declarations)
+            segment, repairs = apply_source_repairs(merged[start:b], outline['publication_key'],
+                                                    outline['version'], start)
+            builder.source_repairs.extend(repairs)
+            for repair in repairs:
+                builder.diagnostics.append(f"Source repair {repair['code']} at original span {repair['source_span']}")
+            segment = expand_declaration_aliases(segment, declarations)
+            segment = expand_math_closers(segment, closers)
             builder.consume(parent, expand_math_aliases(segment, aliases), [a,b])
     return builder.finish(len(merged))
+
+
+def declared_verbatim_environments(text: str) -> set[str]:
+    """Read explicit fancyvrb wrappers without inferring semantics from a name."""
+    result = set()
+    if r'\VerbatimEnvironment' not in text: return result
+    declaration = re.compile(r'\\(?:newenvironment|renewenvironment)\*?\s*')
+    controls = re.compile(r'\\')
+    i = 0
+    while (control := controls.search(text, i)) is not None:
+        i = control.start()
+        literal = verb_end(text, i) or definition_end(text, i)
+        if literal is not None:
+            i = literal; continue
+        match = declaration.match(text, i)
+        if not match:
+            token = MACRO_RE.match(text, i)
+            i = token.end() if token else i + 1
+            continue
+        j = match.end()
+        name = arg_at(text, j)
+        if name is None:
+            i = j; continue
+        j = name[1]
+        for _ in range(2):
+            while j < len(text) and text[j].isspace(): j += 1
+            option = arg_at(text, j, '[', ']')
+            if option is None: break
+            j = option[1]
+        while j < len(text) and text[j].isspace(): j += 1
+        begin = arg_at(text, j)
+        if begin is None:
+            i = j; continue
+        j = begin[1]
+        while j < len(text) and text[j].isspace(): j += 1
+        end = arg_at(text, j)
+        if end is None:
+            i = j; continue
+        bases = set(re.findall(r'\\begin\s*\{([^{}]+)\}', begin[0])) & OPAQUE_ENVS
+        result.discard(name[0])
+        if (re.fullmatch(r'[A-Za-z0-9*@_-]+', name[0]) and
+                re.search(r'\\VerbatimEnvironment(?![A-Za-z@])', begin[0]) and
+                any(re.search(r'\\end\s*\{' + re.escape(base) + r'\}', end[0]) for base in bases)):
+            result.add(name[0])
+        i = end[1]
+    return result
+
+
+class _ProseMacroAliases(dict):
+    """Constant replacement strings with document-local xspace semantics."""
+
+
+def text_macro_definitions(merged: str) -> dict[str, str]:
+    """Resolve only constant, unambiguous prose macros declared in the preamble.
+
+    Math, parameters, assignments and unknown commands are never executed.
+    A subsequent body declaration disables expansion of that name entirely.
+    """
+    boundary = document_boundary(merged)
+    stop = boundary[0] if boundary else 0
+    preamble = strip_comments(merged[:stop])
+    raw = {}
+    blocked = set()
+    reserved = (STYLE_WRAPPERS | STYLE_STANDALONE | SKIP_MACROS | LENGTH_COMMANDS |
+                set(INLINE_TEXT_ARITY) | set(ROOT_METADATA_OPTIONS) |
+                set(HEADER_SIGNATURES) |
+                {'begin', 'end', 'ref', 'label', 'xspace', 'protect', 'caption', 'path'})
+    i = 0
+    unscanned = ''
+    while i < len(preamble):
+        if preamble[i] == '{':
+            group = arg_at(preamble, i)
+            if group: i = group[1]; continue
+        control = re.search(r'[\\{]', preamble[i:])
+        if not control: break
+        i += control.start()
+        if preamble[i] == '{':
+            group = arg_at(preamble, i)
+            i = group[1] if group else i + 1
+            continue
+        literal = verb_end(preamble, i)
+        if literal is not None: i = literal; continue
+        declaration = BODY_DEFINITION_RE.match(preamble, i)
+        end = definition_end(preamble, i)
+        if declaration and end is not None:
+            j = declaration.end()
+            name_arg = arg_at(preamble, j)
+            if name_arg:
+                name, j = name_arg
+                name = name.strip()
+            else:
+                token = MACRO_RE.match(preamble, j)
+                if token is None: i = end; continue
+                name, j = token.group(), token.end()
+            command = declaration.group().strip().rstrip('*')
+            while j < end and preamble[j].isspace(): j += 1
+            if preamble.startswith('[0]', j):
+                j += 3
+                while j < end and preamble[j].isspace(): j += 1
+            body = arg_at(preamble, j)
+            value = body[0] if (body and body[1] == end and command in {
+                r'\newcommand', r'\renewcommand', r'\providecommand',
+                r'\DeclareRobustCommand', r'\def', r'\gdef'}) else None
+            if re.fullmatch(r'\\[A-Za-z@]+', name) and name[1:] not in reserved:
+                if command == r'\providecommand' and name in raw:
+                    i = end; continue
+                if value is None or (name in raw and raw[name] != value): blocked.add(name)
+                raw[name] = value
+            i = end; continue
+        token = MACRO_RE.match(preamble, i)
+        # Unknown conditional scope cannot establish which definition is live.
+        if token and token.group().startswith(r'\if'):
+            # Keep only declarations before this point: conservative but safe.
+            unscanned = preamble[i:]
+            break
+        i = macro_end(preamble, i) if token else i + 1
+    for remaining in (unscanned, merged[stop:]):
+        for match in BODY_DEFINITION_RE.finditer(remaining):
+            name = re.match(r'(?:\{\s*(\\[A-Za-z@]+)\s*\}|(\\[A-Za-z@]+))', remaining[match.end():])
+            if name: blocked.add(name.group(1) or name.group(2))
+
+    resolved = {}
+    xspace = set()
+    def resolve(name, stack):
+        if name in resolved: return resolved[name]
+        if name in blocked or name in stack or len(stack) >= 16: return None
+        body = raw.get(name)
+        if body is None or len(body) > 4096: return None
+        uses_xspace = False
+        def plain(text):
+            nonlocal uses_xspace
+            out = []; pos = 0
+            while pos < len(text):
+                ch = text[pos]
+                if ch in '$#&^_~': return None
+                if ch == '{':
+                    group = arg_at(text, pos)
+                    if group is None: return None
+                    value = plain(group[0])
+                    if value is None: return None
+                    out.append(value); pos = group[1]; continue
+                if ch == '}': return None
+                if ch != '\\': out.append(ch); pos += 1; continue
+                token = MACRO_RE.match(text, pos)
+                if token is None: return None
+                command = token.group(); pos = token.end()
+                if command == r'\xspace': uses_xspace = True; continue
+                if command == r'\protect': continue
+                if command in {r'\%', r'\&', r'\_', r'\#', r'\$', r'\{', r'\}'}:
+                    out.append(command[1:]); continue
+                if command[1:] in STYLE_WRAPPERS:
+                    while pos < len(text) and text[pos].isspace(): pos += 1
+                    group = arg_at(text, pos)
+                    if group is None: return None
+                    value = plain(group[0]); pos = group[1]
+                else:
+                    value = resolve(command, stack | {name})
+                    if command in xspace: uses_xspace = True
+                    if text.startswith('{}', pos): pos += 2
+                if value is None: return None
+                out.append(value)
+            value = ''.join(out)
+            return value if len(value) <= 4096 else None
+        value = plain(body)
+        if value is not None:
+            resolved[name] = value
+            if uses_xspace: xspace.add(name)
+        return value
+    for name in raw: resolve(name, set())
+    result = _ProseMacroAliases({name: value for name, value in resolved.items() if value.strip()})
+    result.xspace = frozenset(xspace)
+    return result
+
+
+def normalize_prose_macros(text: str, aliases: dict[str, str], counts=None) -> str:
+    """Render known prose only, after parsing; never rescan rendered URL dollars."""
+    counts = counts if counts is not None else Counter()
+    out = []; i = 0
+    while i < len(text):
+        control = re.search(r'[\\$]', text[i:])
+        if control is None: out.append(text[i:]); break
+        pos = i + control.start(); out.append(text[i:pos]); i = pos
+        literal = verb_end(text, i) if text[i] == '\\' else None
+        metadata = metadata_end(text, i) if text[i] == '\\' else None
+        if literal is not None or metadata is not None:
+            end = literal if literal is not None else metadata
+            out.append(text[i:end]); i = end; continue
+        try:
+            math = math_token(text, i)
+        except ValueError:
+            # This final text pass cannot establish a boundary: preserve the
+            # entire remaining payload, without changing parser success status.
+            out.append(text[i:]); break
+        if math is not None:
+            out.append(text[i:math[0]]); i = math[0]; continue
+        token = MACRO_RE.match(text, i)
+        if token is None: out.append(text[i]); i += 1; continue
+        name = token.group(); end = token.end()
+        if name in aliases:
+            if text.startswith('{}', end): end += 2
+            value = aliases[name]
+            if (name in getattr(aliases, 'xspace', ()) and end < len(text)
+                    and text[end].isalnum() and value[-1:].isalnum()): value += ' '
+            out.append(value); counts[name] += 1; i = end; continue
+        if name in {r'\url', r'\nolinkurl', r'\href'}:
+            j = end
+            if name == r'\href':
+                while j < len(text) and text[j].isspace(): j += 1
+                option = arg_at(text, j, '[', ']')
+                if option: j = option[1]
+            args = []
+            for _ in range(2 if name == r'\href' else 1):
+                while j < len(text) and text[j].isspace(): j += 1
+                group = arg_at(text, j)
+                if group is None: break
+                args.append(group[0]); j = group[1]
+            if len(args) == (2 if name == r'\href' else 1):
+                url = re.sub(r'\\([%&#_${}])', r'\1', args[0])
+                label = normalize_prose_macros(args[1], aliases, counts) if name == r'\href' else url
+                out.append(url if label == url else f'{label} ({url})')
+                counts[name] += 1; i = j; continue
+        if name in {r'\%', r'\&', r'\_', r'\#', r'\$'}:
+            out.append(name[1:]); counts[name] += 1; i = end; continue
+        if name[1:] in {'caption', 'footnote', 'title', 'author', 'thanks'} | STYLE_WRAPPERS:
+            j = end
+            while j < len(text) and text[j].isspace(): j += 1
+            group = arg_at(text, j)
+            if group:
+                out.append(text[i:j+1] + normalize_prose_macros(group[0], aliases, counts) + '}')
+                i = group[1]; continue
+        # Unknown commands, their arguments and metadata stay intact.
+        end = macro_end(text, i)
+        out.append(text[i:end]); i = end
+    return ''.join(out)
+
+
+def transform(merged: str | None, outline: dict[str, Any]) -> dict[str, Any]:
+    """Apply document-local declarations without leaking state between papers."""
+    text = strip_comments(merged or '')
+    extra = set(re.findall(r'\\lstnewenvironment\s*\{([A-Za-z0-9*@_-]+)\}', text))
+    for alias, base in re.findall(
+            r'\\(?:Define|Recustom)VerbatimEnvironment\s*\{([A-Za-z0-9*@_-]+)\}\s*\{([A-Za-z0-9*@_-]+)\}', text):
+        if base in OPAQUE_ENVS: extra.add(alias)
+    extra.update(declared_verbatim_environments(text))
+    boundary = document_boundary(text)
+    preamble = text[:boundary[0]] if boundary else text
+    theorem_envs = {name.rstrip('*') for name in re.findall(
+        r'\\newtheorem\*?\s*\{([A-Za-z0-9*@_-]+)\}', preamble)} - MATH_ENVS
+    # Only zero-argument box declarations have a known signature here.
+    boxes = set(re.findall(r'\\newtcolorbox\s*(?:\[[^\]]*\])?\s*\{([A-Za-z0-9*@_-]+)\}\s*(?:\[0\]\s*)?\{', preamble))
+    # Like Verbatim, the standard comment environment can be supplied by a
+    # package loaded indirectly by a class. Honor an explicit include override.
+    ignored = {'comment'}
+    if re.search(r'\\includecomment\s*\{comment\}', preamble):
+        ignored.clear()
+    if re.search(r'\\(?:re)?newenvironment\*?\s*\{comment\}', preamble):
+        ignored.clear()
+    parens = {}
+    for match in re.finditer(
+            r'\\(?:def\s*(\\[()])|(?:re)?newcommand\s*\{\s*(\\[()])\s*\})\s*'
+            r'\{\s*\\(left|right)\s*([()])\s*\}', preamble):
+        name = match.group(1) or match.group(2)
+        if (name, match.group(3), match.group(4)) in {(r'\(', 'left', '('), (r'\)', 'right', ')')}:
+            parens[name] = '\\' + match.group(3) + match.group(4)
+    opaque_token = _EXTRA_OPAQUE.set(frozenset(extra))
+    paren_token = _PAREN_ALIASES.set(parens)
+    ignored_token = _IGNORED_ENVS.set(frozenset(ignored))
+    prose_token = _EXTRA_PROSE.set(frozenset(theorem_envs))
+    boxes_token = _EXTRA_BOXES.set(frozenset(boxes))
+    try:
+        result = _transform(merged, outline)
+        aliases = text_macro_definitions(merged or '')
+        counts = Counter()
+        candidates = [r'(?:url|nolinkurl|href)(?![A-Za-z@])', r'[%&#_$]']
+        candidates.extend(re.escape(name[1:]) + r'(?![A-Za-z@])' for name in aliases)
+        candidate = re.compile(r'\\(?:' + '|'.join(candidates) + ')')
+        cache = {}
+        for node in result['nodes']:
+            if node['kind'] in {'document', 'block_formula'} or node.get('subtype') == 'listing': continue
+            content = node.get('content')
+            if content and candidate.search(content):
+                if content not in cache:
+                    changes = Counter()
+                    cache[content] = (normalize_prose_macros(content, aliases, changes), changes)
+                node['content'], changes = cache[content]
+                counts.update(changes)
+        result['text_macro_normalization'] = {'resolved_definitions': aliases,
+                                               'replacements_including_aggregate_nodes': dict(counts)}
+        return result
+    finally:
+        _EXTRA_BOXES.reset(boxes_token)
+        _EXTRA_PROSE.reset(prose_token)
+        _IGNORED_ENVS.reset(ignored_token)
+        _PAREN_ALIASES.reset(paren_token)
+        _EXTRA_OPAQUE.reset(opaque_token)
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1276,6 +1962,13 @@ def run_pairs(pairs: list[tuple[Path, Path | None]], output_dir: Path) -> dict[s
     contribute to the leaf counts or empty-version counts.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
+    # Old backups are not part of any current dataset. Remove only this exact
+    # generated filename below the explicitly selected output directory.
+    resolved_output = output_dir.resolve()
+    for old_backup in output_dir.glob('*/v*/cleaned_nodes.previous.json'):
+        if not old_backup.resolve().is_relative_to(resolved_output):
+            raise ValueError(f'Backup path escapes output directory: {old_backup}')
+        old_backup.unlink()
     results: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     next_progress = 10
@@ -1302,7 +1995,7 @@ def run_pairs(pairs: list[tuple[Path, Path | None]], output_dir: Path) -> dict[s
                 prior = next((r for r in results if (r['publication_key'], r['version']) == identity), None)
                 if prior is not None:
                     results.remove(prior)
-                    # This was written by the current run, not the prior backup.
+                    # This was written by the current run.
                     out.unlink(missing_ok=True)
                     failures.append({'outline': str(seen[identity]), 'publication_key': paper,
                                      'version': version, 'input_status': prior['status'],
@@ -1311,10 +2004,9 @@ def run_pairs(pairs: list[tuple[Path, Path | None]], output_dir: Path) -> dict[s
                 raise ValueError(f'Duplicate publication/version in batch: {paper} v{version}')
             seen[identity] = outline_file
             write_run_record(out, run_id, 'processing')
-            # Preserve the last successful bytes outside the canonical path:
-            # even readers that glob cleaned_nodes.json cannot pick them up.
-            if out.exists():
-                out.replace(out.with_name('cleaned_nodes.previous.json'))
+            # Invalidate stale results before processing. Failed reruns must
+            # not leave old data at the canonical path or produce a backup.
+            out.unlink(missing_ok=True)
             # Avoid trying to parse an outline whose gathering stage has failed.
             # This is not equivalent to a PDF-only (empty/no_tex) version.
             if outline.get('status') == 'failed':
@@ -1378,7 +2070,7 @@ def atomic_write(path: Path, payload: bytes) -> None:
 
 
 def write_run_record(out: Path, run_id: str, status: str, **extra: Any) -> None:
-    """Record current validity; the previous snapshot is never a current result."""
+    """Record whether the output is valid for the current run."""
     record = {'run_id': run_id, 'status': status,
               'valid_for_run': status in {'completed', 'completed_with_warnings', 'empty'},
               'output_file': str(out.resolve()), **extra}

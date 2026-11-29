@@ -123,12 +123,14 @@ def failure_note(error, context, merged):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--summary', type=Path, default=ROOT / 'src/cleaned_structure/summary.json')
+    parser.add_argument('--input-root', type=Path, default=ROOT / 'src/parsed_structure/parsed_structure')
     parser.add_argument('--output-dir', type=Path,
                         default=ROOT / 'src/cleanup_normalize/data/ok_input_cleanup_audit')
     parser.add_argument('--export-recovered', action='store_true',
                         help='Write recovered trees under OUTPUT/recovered without replacing the dataset.')
     args = parser.parse_args()
-    summary = json.loads((ROOT / 'src/cleaned_structure/summary.json').read_text(encoding='utf-8'))
+    summary = json.loads(args.summary.read_text(encoding='utf-8'))
     selected = [r for r in summary['failed_records'] if r['input_status'] == 'ok']
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -165,7 +167,7 @@ def main():
         for i, failure in enumerate(selected, 1):
             context.clear()
             aid, version = failure['publication_key'], failure['version']
-            folder = ROOT / 'src/parsed_structure/parsed_structure' / aid / f'v{version}'
+            folder = args.input_root.resolve() / aid / f'v{version}'
             result = {'arxiv_id': aid.replace('-', '.'), 'version': version,
                       'previous_error': failure['reason'],
                       'source_path': str((folder / 'merged.tex').relative_to(ROOT)),
@@ -204,7 +206,7 @@ def main():
               'remaining_groups': dict(Counter(r['reason_group'] for r in remaining)),
               'wall_seconds': round(time.perf_counter() - start, 2),
               'cleanup_code_sha256': hashlib.sha256(Path(cleanup.__file__).read_bytes()).hexdigest(),
-              'scope': 'Only the 292 historically failed versions whose outline status is ok; upstream partial/failed excluded.',
+              'scope': f'Only the {len(selected)} failed versions whose outline status is ok in the input summary; upstream partial/failed excluded.',
               'note': 'Does not overwrite cleaned_structure trees or its summary. Recovered exports are isolated.',
               'versions': results}
     (output / 'audit.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
