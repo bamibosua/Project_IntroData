@@ -15,6 +15,15 @@ from reference_classify import classify_reference
 YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Z0-9]+\b", re.IGNORECASE)
 ARXIV_RE = re.compile(r"\b(?:arXiv\s*:\s*)?(\d{4}\.\d{4,5})(?:v\d+)?\b", re.IGNORECASE)
+# [THÊM] Dùng chung định dạng ID cho eprint và URL arXiv, gồm cả ID kiểu cũ.
+ARXIV_ID_PATTERN = r"(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7})(?:v\d+)?"
+ARXIV_ID_RE = re.compile(ARXIV_ID_PATTERN, re.IGNORECASE)
+ARXIV_URL_RE = re.compile(
+    r"https?://(?:www\.|export\.)?arxiv\.org/(?:abs|pdf)/"
+    rf"({ARXIV_ID_PATTERN})"
+    r"(?:\.pdf)?(?:[?#][^\s]*)?",
+    re.IGNORECASE,
+)
 URL_RE = re.compile(r"https?://[^\s<>{}\]]+", re.IGNORECASE)
 
 # \emph{X}, \textit{X}, {\em X}, {\it X}
@@ -131,7 +140,8 @@ def _parse_bibinfo(raw: str) -> dict[str, list[str]]:
         name, pos = g1
         g2 = _read_group(raw, pos)
         if g2:
-            fields.setdefault(name.strip(), []).append(g2[0])
+            # [SỬA] Nhận archivePrefix và primaryClass như các tên trường viết thường.
+            fields.setdefault(name.strip().lower(), []).append(g2[0])
     return fields
 
 
@@ -157,16 +167,16 @@ def _format_revtex_author(value: str) -> str:
     return _strip_latex_markup(value)  # collaboration / tổ chức
 
 
-def _parse_revtex(raw: str) -> dict[str, Any] | None:
-    if r"\bibinfo" not in raw:
+# [SỬA] Dùng lại bibinfo đã đọc. Các trường eprint được xử lý chung trong parse_reference.
+def _parse_revtex(fields: dict[str, list[str]]) -> dict[str, Any] | None:
+    if not fields:
         return None
-    f = _parse_bibinfo(raw)
 
     def one(name):
-        vals = f.get(name)
+        vals = fields.get(name)
         return _strip_latex_markup(vals[0]).strip(" .,:;") if vals else None
 
-    authors = [_format_revtex_author(v) for v in f.get("author", [])]
+    authors = [_format_revtex_author(v) for v in fields.get("author", [])]
     year_raw = one("year")
     year_m = YEAR_RE.search(year_raw or "")
     return {
@@ -179,7 +189,6 @@ def _parse_revtex(raw: str) -> dict[str, Any] | None:
         "number": one("number"),
         "pages": one("pages"),
         "year": int(year_m.group(0)) if year_m else None,
-        "eprint": one("eprint"),
     }
 
 
@@ -359,6 +368,8 @@ def _extract_vol_pages(text: str) -> dict[str, str]:
 def parse_reference(raw_reference: dict[str, Any]) -> dict[str, Any]:
     raw = raw_reference.get("raw_content", "")
     text = _strip_latex_markup(raw)
+    # [THÊM] Đọc bibinfo một lần để giữ các trường điện tử ở mọi nhánh parse.
+    bibinfo = _parse_bibinfo(raw)
 
     doi_match = DOI_RE.search(raw) or DOI_RE.search(text)   # DOI nằm trong \href{...}
     url_match = URL_RE.search(text)
@@ -378,7 +389,10 @@ def parse_reference(raw_reference: dict[str, Any]) -> dict[str, Any]:
     phys_info = _parse_physics_astronomy_ref(raw)
 
     if pre_title or pre_authors or pre_entry_type:
-        title = pre_title or _extract_title(raw)
+        # [SỬA] Entry có cấu trúc dùng title gốc. Chỉ đoán title cho trích dẫn dạng văn bản.
+        title = pre_title
+        if not title and not pre_entry_type:
+            title = _extract_title(raw)
         authors = pre_authors or []
         author_text = pre_author_text or (" and ".join(authors) if authors else None)
         year_match = YEAR_RE.search(text) if not pre_year else None
@@ -407,7 +421,7 @@ def parse_reference(raw_reference: dict[str, Any]) -> dict[str, Any]:
         meta = {"title": title, "authors": authors, "year": year, "venue": venue}
         notes.append("parsed_as_physics_astronomy")
     else:
-        rx = _parse_revtex(raw)          # None nếu không phải REVTeX/APS style
+        rx = _parse_revtex(bibinfo)
 
         if rx:
             title = rx["title"]
@@ -440,7 +454,28 @@ def parse_reference(raw_reference: dict[str, Any]) -> dict[str, Any]:
 
     doi = raw_reference.get("doi") or (_clean_doi(doi_match.group(0)) if doi_match else None)
     url = raw_reference.get("url") or (url_match.group(0).rstrip(".,;") if url_match else None)
-    arxiv_id = raw_reference.get("arxiv_id") or (arxiv_match.group(1) if arxiv_match else None)
+    # [SỬA] Lưu eprint và primaryClass gốc độc lập với ID dùng để matching.
+    eprint_fields = {
+        field: raw_reference.get(field) or next(iter(bibinfo.get(field, [])), None)
+        for field in ("eprint", "archiveprefix", "primaryclass")
+    }
+    eprint = (eprint_fields["eprint"] or "").strip()
+    archive_prefix = (eprint_fields["archiveprefix"] or "").strip().casefold()
+    arxiv_id = raw_reference.get("arxiv_id")
+    if not arxiv_id and eprint and archive_prefix == "arxiv":
+        arxiv_id = eprint
+    if url:
+        normalized_url = url.replace(r"\:", ":")
+        arxiv_url_match = ARXIV_URL_RE.fullmatch(normalized_url)
+        if arxiv_url_match:
+            url = normalized_url
+            arxiv_id = arxiv_id or arxiv_url_match.group(1)
+    # [SỬA] Chỉ suy ra arXiv ID từ giá trị chưa gắn kho hoặc đã gắn arXiv.
+    if not arxiv_id and archive_prefix in ("", "arxiv"):
+        if eprint and ARXIV_ID_RE.fullmatch(eprint):
+            arxiv_id = eprint
+        elif arxiv_match:
+            arxiv_id = arxiv_match.group(1)
 
     if not title:
         notes.append("title_not_found")
@@ -482,6 +517,7 @@ def parse_reference(raw_reference: dict[str, Any]) -> dict[str, Any]:
         "year": year,
         "doi": doi,
         "arxiv_id": arxiv_id,
+        **eprint_fields,
         "url": url,
         "address": address,
         "edition": edition,

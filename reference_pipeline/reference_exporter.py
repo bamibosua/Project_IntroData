@@ -13,7 +13,7 @@ VALID_TYPES = {
 FIELD_ORDER_BY_TYPE: dict[str, list[str]] = {
     "article": [
         "title", "author", "journal", "volume", "number",
-        "pages", "year", "doi", "eprint", "archiveprefix",
+        "pages", "year", "doi", "eprint", "archiveprefix", "primaryclass",
         "url", "note", "publisher",
     ],
     "book": [
@@ -38,7 +38,7 @@ FIELD_ORDER_BY_TYPE: dict[str, list[str]] = {
     ],
     "misc": [
         "title", "author", "journal", "volume", "number",
-        "pages", "year", "doi", "url", "note",
+        "pages", "year", "doi", "eprint", "archiveprefix", "primaryclass", "url", "note",
     ],
 }
 
@@ -155,10 +155,18 @@ def _build_fields(ref: dict, entry_type: str) -> dict:
         if ref.get("organization"):
             fields["organization"] = ref["organization"]
 
-    # arXiv
-    if ref.get("arxiv_id"):
-        fields["eprint"] = ref["arxiv_id"]
-        fields["archiveprefix"] = "arXiv"
+    # [SỬA] Bỏ điều kiện phải có arxiv_id mới xuất eprint hoặc primaryClass.
+    for key in ("eprint", "archiveprefix", "primaryclass"):
+        if ref.get(key):
+            fields[key] = ref[key]
+
+    # [THÊM] Bổ sung metadata arXiv còn thiếu và ưu tiên giá trị gốc.
+    arxiv_id = ref.get("arxiv_id")
+    archive_prefix = fields.get("archiveprefix", "").strip().casefold()
+    if arxiv_id and archive_prefix in ("", "arxiv"):
+        fields.setdefault("eprint", arxiv_id)
+        if fields["eprint"].strip() == arxiv_id:
+            fields.setdefault("archiveprefix", "arXiv")
     if ref.get("url"):
         fields["url"] = ref["url"]
 

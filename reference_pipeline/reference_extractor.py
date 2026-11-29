@@ -35,7 +35,8 @@ REF_HEADING_RE = re.compile(
     r"\\(?:section|chapter|paragraph|subsection)\*?\s*\{[^}]*(?:refer|bibliograph)[^}]*\}|"
     r"\\references?\b(?!\s*\{)|"
     r"\\bibliographytitle\b|"
-    r"(?:\\bigskip|\\medskip|\\smallskip|\s)*\{(?:\s*\\bf|\s*\\large|\s*\\bfseries)?\s*(?:REFERENCES?|BIBLIOGRAPHY)\s*\}|"
+    # [SỬA] Bắt từ ngoặc của heading để search không dò lại khoảng trắng đứng trước.
+    r"\{(?:\s*\\bf|\s*\\large|\s*\\bfseries)?\s*(?:REFERENCES?|BIBLIOGRAPHY)\s*\}|"
     r"\\(?:centerline|textbf|noindent|textsc|large|huge)\s*\{[^}]*(?:references?|bibliography)[^}]*\}"
     r")",
     flags=re.IGNORECASE,
@@ -104,7 +105,8 @@ def parse_amsrefs_fields(body: str) -> dict[str, Any]:
                 fields["address"] = val_clean
             elif key == "book":
                 fields["booktitle"] = val_clean
-            elif key in {"eprint", "arxiv"}:
+            # [SỬA] Chỉ trường arxiv là ID arXiv tường minh. Giữ eprint theo tên gốc.
+            elif key == "arxiv":
                 fields["arxiv_id"] = val_clean
             else:
                 fields[key] = val_clean
@@ -238,7 +240,9 @@ def _extract_embedded_bibtex(text: str, source_file: str) -> list[dict[str, Any]
     for m in BIBTEX_ENTRY_RE.finditer(text):
         key = m.group("key").strip()
         entry_type = m.group("type").strip().lower()
-        body, _ = read_balanced_group(text, m.end() - 1)
+        # [SỬA] Đọc từ ngoặc mở của cả entry để lấy đủ eprint và primaryClass.
+        brace_start = text.index("{", m.start(), m.end())
+        body, _ = read_balanced_group(text, brace_start)
         fields = parse_bibtex_fields(body or "")
         fields["citation_key"] = key
         fields["entry_type"] = entry_type
