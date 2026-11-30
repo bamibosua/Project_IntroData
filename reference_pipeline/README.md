@@ -1,77 +1,68 @@
-# Reference extraction and deduplication pipeline
+# Reference pipeline — `.bbl` trong `papers/`
 
-## Expected input layout
+Bản này được sửa từ các file `main(6).py`, `papers_bib_loader(1).py` và `reference_dedup_audit(2).py` mà nhóm cung cấp.
 
-```text
-parsed_structure/
-├── 2511-11709/
-│   ├── v1/merged.tex
-│   └── v2/merged.tex
-└── 2511-11710/
-    └── v1/merged.tex
+## Thay đổi
+
+- **Không còn `--bbl-dir`, không còn fallback vào thư mục `Project_IntroData/bbl`.**
+- Tìm `.bib` **và** `.bbl` bên trong `Project_IntroData/papers` theo đúng `arxiv_id` / `version` bằng `find_papers_bib_files` và hàm mới `find_papers_bbl_files`.
+- Thứ tự *fallback* khi xử lý **một version**: `merged.tex` → `papers/*.bib` → `papers/*.bbl`. Nếu một bước trả về reference đã parse thành công, bước sau không được dùng. **Không tự hợp nhất đồng thời cả 3 nguồn trong cùng một version.**
+- `.bbl` được trích xuất bằng `extract_bibitems()`, rồi gọi `parse_reference()` → `normalize_reference()` → `deduplicate_references()` → `export_bibtex()` giống logic hiện tại.
+- Ghi trạng thái riêng cho `parsed_structure`, `papers_bib` và `papers_bbl` trong `reference_processing_summary.json`.
+- In `[NO_REF VERSION]` cho từng version 0 reference và `[NO_REF PAPER]` khi **mọi version** của publication đều 0 reference. Tạo `reference_output/no_reference_paper_ids.json` là **JSON array** các tên folder paper, dùng được ngay với `export_papers_without_ref.py`.
+- Audit `reference_dedup_audit.py` tìm `.bbl` trong **papers/** kể cả khi `.bib` hoặc `merged.tex` trích xuất thành công (để phát hiện `.bbl` lỗi), không còn `--bbl-dir`.
+- Mỗi `reference_output/<paper>/` vẫn chỉ chứa `references.bib` và `cite_map.json`. File báo cáo chỉ nằm ở `reference_output/` hoặc folder audit độc lập.
+
+## Đường dẫn minh họa
+
+```
+Project_IntroData/
+├── parsed_structure/parsed_structure/
+│   └── 2511-11709/v1/merged.tex
+├── papers/
+│   └── 2511-11709/v1/
+│       ├── main.bib
+│       └── main.bbl
+└── reference_pipeline/
+    ├── main.py
+    ├── papers_bib_loader.py
+    └── ...
 ```
 
-Each paper is processed independently. References from different versions of the
-same paper are deduplicated together; references from different papers are not
-merged.
+## PowerShell (tại thư mục `milestone1`)
 
-## Run
-
-Python 3.10+ is recommended. The current implementation uses only the Python
-standard library.
-
-From the project root:
-
-```bash
-python path/to/reference_pipeline/main.py \
-  --root "Project_IntroData/parsed_structure/parsed_structure" \
-  --output "reference_output"
-```
-
-On PowerShell, enter it on one line if line continuation is inconvenient:
+Chạy trước 100 bài:
 
 ```powershell
-python path\to\reference_pipeline\main.py --root "Project_IntroData/parsed_structure/parsed_structure" --output "reference_output"
+python .\Project_IntroData\reference_pipeline\main.py --root ".\Project_IntroData\parsed_structure\parsed_structure" --papers-dir ".\Project_IntroData\papers" --output ".\reference_output" --max-papers 100
 ```
 
-## Output
+Chạy toàn bộ:
+
+```powershell
+python .\Project_IntroData\reference_pipeline\main.py --root ".\Project_IntroData\parsed_structure\parsed_structure" --papers-dir ".\Project_IntroData\papers" --output ".\reference_output"
+```
+
+Audit riêng (không ghi đè output):
+
+```powershell
+python .\Project_IntroData\reference_pipeline\reference_dedup_audit.py --root ".\Project_IntroData\parsed_structure\parsed_structure" --papers-dir ".\Project_IntroData\papers" --output ".\reference_output" --report-dir ".\dedup_audit_reports" --skip-synthetic
+```
+
+**Không dùng `--bbl-dir`** trong bất kỳ lệnh nào nữa. Nếu thư mục `papers` không được cung cấp hoặc thiếu, chương trình không thể kiểm tra hai nguồn bổ sung đó.
+
+## Lỗi / cảnh báo
+
+Ví dụ:
 
 ```text
-reference_output/
-├── 2511-11709/
-│   ├── references.json
-│   ├── references.csv
-│   ├── references.bib
-│   └── citation_key_mapping.json
-├── all_references.json
-├── all_references.csv
-├── all_references.bib
-└── all_citation_key_mappings.json
+[NO_REF VERSION] 2511.11721/v1 NO_REFERENCES_IN_ALL_SOURCES: parsed_structure=no_references, papers_bib=no_bib_files, papers_bbl=no_bbl_files
+[NO_REF PAPER] 2511.11721: 0 references in all checked versions
+[BBL ERROR] 2511.11722/v1 BBL_NO_REFERENCES: .../papers/2511-11722/v1/main.bbl: No reference entries could be extracted for BibTeX export.
 ```
 
-## Important limitations
+`NO_REF` chỉ có nghĩa là **pipeline chưa trích xuất được**, không khẳng định paper không có reference thật. File `.bbl` có thể có cấu trúc tùy biến mà extractor chưa hiểu, và `.bib` có thể chứa cả entry không được trích dẫn.
 
-- `\\bibitem` contents are free-form LaTeX text. The parser uses heuristics;
-  fields it cannot identify confidently are left empty, and `raw_content` is kept.
-- The parser currently labels generated BibTeX entries as `@misc`, because a
-  bibliography text entry does not always reveal whether the source is an
-  article, conference paper, book, etc. Improve `entry_type` inference only
-  when there is reliable evidence.
-- Automatic deduplication uses DOI, arXiv ID, or exact normalized title.
-  Similar-but-not-identical titles are not automatically merged.
-- Conflicting metadata is retained in `metadata_conflicts` for review.
-- Before using the generated citation-key mapping to rewrite LaTeX citations,
-  review the mapping and ensure that all citation commands used by the project
-  are covered.
-- Test on a small sample of papers and manually inspect the output before
-  running the full dataset.
+## Kiểm thử
 
-# Pipeline details
-
-- First of all, the pipeline parse the references from the LateX source file by `reference_pipeline\reference_parser.py`. The output is a dictionary of references, where each reference is represented as a dictionary of its fields.
-- Then, the pipeline normalizes the parsed references by `reference_pipeline\reference_normalization.py`. The normalization process includes:
-  - Normalizing the title by removing punctuation, converting to lowercase, and removing stopwords.
-  - Normalizing the author names by converting to lowercase and removing punctuation.
-  - Normalizing the journal name by converting to lowercase and removing punctuation.
-  - Normalizing the year by converting to an integer.
-- After normalization, the system will be extracted the references from di
+Đã chạy test dữ liệu mô phỏng cho các tình huống: `merged.tex` có ref, `.bib` có ref, `.bbl` có ref, `.bbl` lỗi, nhiều version cùng reference, `.bbl` chỉ thuộc v3, dạng `PAPERv2`, `.BBL`, không tìm thấy ref cả ba nguồn; kiểm tra thống kê, 2 file cho mỗi paper, và `no_reference_paper_ids.json`. Chưa chạy trên thư mục `papers` thật của nhóm vì không được tải lên.

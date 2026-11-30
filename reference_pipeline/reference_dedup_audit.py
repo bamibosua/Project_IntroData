@@ -31,9 +31,11 @@ from reference_parser import parse_reference
 from reference_exporter import _make_key, export_bibtex
 
 try:
-    from papers_bib_loader import find_papers_bib_files, iter_papers_bib_file, parse_papers_bib_file
+    from papers_bib_loader import (find_papers_bib_files, find_papers_bbl_files,
+        iter_papers_bib_file, parse_papers_bib_file)
 except ImportError:
     find_papers_bib_files = None
+    find_papers_bbl_files = None
     iter_papers_bib_file = None
     parse_papers_bib_file = None
 
@@ -191,28 +193,6 @@ def run_synthetic(issues: list[dict]) -> list[dict]:
     counts = Counter(row['status'] for row in out)
     print(f"[TESTS] PASS={counts['PASS']} FAIL={counts['FAIL']} ERROR={counts['ERROR']}")
     return out
-
-
-def _load_bbl(bbl_dir: Path | None, paper: str, version: str) -> tuple[list[dict], str]:
-    """Mirror thứ tự ưu tiên trong main.py: version dir rồi paper dir."""
-    if bbl_dir is None:
-        return [], 'none'
-    root = bbl_dir / paper
-    if not root.is_dir():
-        return [], 'none'
-    dirs = ([root / version] if (root / version).is_dir() else []) + [root]
-    for d in dirs:
-        bib_files = sorted(d.glob('*.bib'))
-        if bib_files and parse_papers_bib_file is not None:
-            refs = [r for p in bib_files for r in parse_papers_bib_file(p)]
-            if refs:
-                return refs, 'bbl_dir/.bib'
-        bbl_files = sorted(d.glob('*.bbl'))
-        if bbl_files:
-            refs = [r for p in bbl_files for r in extract_bibitems(p)]
-            if refs:
-                return refs, 'bbl_dir/.bbl'
-    return [], 'none'
 
 
 def _effective_key_collisions(unique_refs: list[dict]) -> list[dict]:
@@ -640,63 +620,51 @@ def inspect_bbl_conversion(path: Path, paper: str, version: str) -> tuple[list[d
 
 
 def inspect_bbl_source(
-    bbl_dir: Path | None, paper: str, version: str,
+    papers_dir: Path | None, paper: str, version: str,
     *, citation_keys: set[str] | None = None,
 ) -> dict:
-    result = _source_result('bbl/*.bib or *.bbl')
-    if bbl_dir is None:
+    """[NEW] Audit only .bbl files INSIDE papers/, never a separate bbl folder.
+
+    Check .bbl conversion even if merged.tex or papers/.bib already worked.
+    The effective pipeline uses .bbl only as a fallback after those two sources.
+    """
+    result = _source_result('papers/*.bbl')
+    result['bbl_audits'] = []
+    if papers_dir is None:
         result['status'] = 'NOT_CONFIGURED'
         return result
-    if not bbl_dir.is_dir():
+    if not papers_dir.is_dir():
         result['status'] = 'MISSING_DIR'
         return result
-    root = bbl_dir / paper
-    if not root.is_dir():
-        # Follow the current main.py behavior, which expects bbl/PAPER/.
-        return result
-    v_root = root / version
-    folders = ([v_root] if v_root.is_dir() else []) + [root]
-    # Report/inspect every candidate for coverage; for the effective fallback
-    # still use the first nonempty directory/format exactly like main.py.
-    marker_count = 0
-    result['bbl_audits'] = []  # Report every .bbl, even if merged.tex/.bib succeeds.
-    candidates: list[tuple[str, list[Path]]] = []
-    for folder in folders:
-        candidates.append(('bib', sorted(p for p in folder.glob('*.bib') if p.is_file())))
-        candidates.append(('bbl', sorted(p for p in folder.glob('*.bbl') if p.is_file())))
-    result['files'] = [str(p) for _, paths in candidates for p in paths]
-    if not result['files']:
-        return result
-    fallback_refs: list[dict] = []
-    for kind, paths in candidates:
-        parsed_here: list[dict] = []
-        for path in paths:
-            try:
-                if kind == 'bib':
-                    text = _safe_text(path)
-                    marker_count += len(re.findall(r'(?m)^\s*@[A-Za-z][\w-]*\s*[\{(]', text))
-                    if parse_papers_bib_file is None:
-                        raise ImportError('papers_bib_loader.py missing')
-                    parsed_here.extend(parse_papers_bib_file(path, citation_keys=citation_keys))
-                else:
-                    # Test .bbl independently even if .bib fallback already works.
-                    bbl_refs, bbl_row = inspect_bbl_conversion(path, paper, version)
-                    result['bbl_audits'].append(bbl_row)
-                    marker_count += bbl_row['bibitem_markers']
-                    parsed_here.extend(bbl_refs)
-            except Exception as exc:
-                result['errors'].append(f'{path}: {type(exc).__name__}: {exc}')
-        # The effective pipeline fallback reads the first nonempty group.
-        if parsed_here and not fallback_refs:
-            fallback_refs = parsed_here
-            result['signals']['selected_extension'] = kind
-    result['raw_references'] = fallback_refs
-    result['reference_count'] = len(fallback_refs)
-    result['signals']['reference_markers'] = marker_count
-    if result['errors']:
+    if find_papers_bbl_files is None:
         result['status'] = 'READ_ERROR'
-    else:
-        result['status'] = 'OK' if result['reference_count'] else 'NO_MATCH'
+        result['errors'].append('find_papers_bbl_files not available')
+        return result
+    try:
+        paths = find_papers_bbl_files(papers_dir, paper, version)
+    except Exception as exc:
+        result['status'] = 'READ_ERROR'
+        result['errors'].append(f'Lookup: {type(exc).__name__}: {exc}')
+        return result
+    result['files'] = [str(p) for p in paths]
+    if not paths:
+        return result
+    marker_count = 0
+    all_refs: list[dict] = []
+    for path in paths:
+        try:
+            raw_refs, audit_row = inspect_bbl_conversion(path, paper, version)
+            result['bbl_audits'].append(audit_row)
+            all_refs.extend(raw_refs)
+            marker_count += audit_row['bibitem_markers']
+        except Exception as exc:
+            result['errors'].append(f'{path}: {type(exc).__name__}: {exc}')
+    result['raw_references'] = all_refs
+    result['reference_count'] = len(all_refs)
+    result['signals']['reference_markers'] = marker_count
+    result['status'] = 'READ_ERROR' if result['errors'] else (
+        'OK' if all_refs else 'NO_MATCH'
+    )
     return result
 
 
@@ -717,7 +685,7 @@ def _reason_no_refs(tex: dict, papers: dict, bbl: dict, raw_count: int) -> tuple
     if bbl['files'] and bbl['status'] == 'NO_MATCH':
         if bbl['signals'].get('reference_markers', 0):
             return 'BBL_REFERENCE_REGEX_NOT_MATCHED', 'Co lenh/entry bibliography trong bbl nhung extractor tra 0.'
-        return 'BBL_EMPTY_OR_UNRECOGNIZED', 'Tim thay .bbl/.bib nhung khong co entry nhan dien duoc.'
+        return 'BBL_EMPTY_OR_UNRECOGNIZED', 'Tim thay .bbl trong papers/ nhung khong co entry nhan dien duoc.'
     if tex['signals'].get('has_bibitem_command'):
         return 'BIBITEM_REGEX_NOT_MATCHED', 'Co lenh bibitem/reference nhung extractor tra 0.'
     # [SỬA] Chỉ chẩn đoán reference viết tay khi phần dưới heading có bằng chứng.
@@ -726,11 +694,11 @@ def _reason_no_refs(tex: dict, papers: dict, bbl: dict, raw_count: int) -> tuple
     if tex['signals'].get('declares_bib_resource'):
         return 'BIB_RESOURCE_NOT_RESOLVED', 'TeX co bibliography/addbibresource nhung khong trich xuat duoc.'
     if tex['signals'].get('has_citation_command'):
-        return 'CITATIONS_BUT_NO_REFERENCES', 'Co lenh cite nhung ca 3 nguon khong cho ra entry.'
+        return 'CITATIONS_BUT_NO_REFERENCES', 'Co lenh cite nhung merged.tex, papers/.bib, papers/.bbl deu khong cho ra entry.'
     if not any(x['files'] for x in srcs):
-        return 'NO_SOURCE_FILES', 'Khong tim duoc merged.tex, papers/.bib hay bbl/.bib/.bbl.'
+        return 'NO_SOURCE_FILES', 'Khong tim duoc merged.tex, papers/.bib hay papers/.bbl.'
     if papers['status'] in ('NOT_CONFIGURED', 'MISSING_DIR') or bbl['status'] in ('NOT_CONFIGURED', 'MISSING_DIR'):
-        return 'SOURCES_NOT_FULLY_CHECKED', 'Chua kiem tra du ca 3 thu muc do thieu tham so/duong dan.'
+        return 'SOURCES_NOT_FULLY_CHECKED', 'Chua kiem tra du merged.tex, papers/.bib, papers/.bbl.'
     return 'NO_REFERENCE_SIGNAL', 'Khong thay dau hieu bibliography duoc ho tro; co the that su khong co references.'
 
 
@@ -742,10 +710,10 @@ def _paper_key(value: str) -> tuple[str, str | None] | None:
     return f'{m[1]}-{m[2]}', m[3].lower() if m[3] else None
 
 
-def _discover_papers(root: Path, papers_dir: Path | None, bbl_dir: Path | None) -> tuple[list[str], dict]:
+def _discover_papers(root: Path, papers_dir: Path | None) -> tuple[list[str], dict]:
     paper_ids = {p.name for p in root.iterdir() if p.is_dir()}
     ext_versions: dict[str, set[str]] = defaultdict(set)
-    for base in (papers_dir, bbl_dir):
+    for base in (papers_dir,):
         if base is None or not base.is_dir():
             continue
         for folder in base.iterdir():
@@ -764,7 +732,7 @@ def _discover_papers(root: Path, papers_dir: Path | None, bbl_dir: Path | None) 
     return sorted(paper_ids), ext_versions
 
 
-def run_corpus(root: Path, papers_dir: Path | None, bbl_dir: Path | None,
+def run_corpus(root: Path, papers_dir: Path | None,
                output_dir: Path | None, max_papers: int | None,
                only_paper: str | None, issues: list[dict],
                version_audit: list[dict] | None = None,
@@ -778,13 +746,13 @@ def run_corpus(root: Path, papers_dir: Path | None, bbl_dir: Path | None,
         no_ref_rows = []
     if bbl_audit_rows is None:
         bbl_audit_rows = []
-    paper_ids, external_versions = _discover_papers(root, papers_dir, bbl_dir)
+    paper_ids, external_versions = _discover_papers(root, papers_dir)
     if only_paper:
         normal = _paper_key(only_paper)
         target = normal[0] if normal else only_paper
         paper_ids = [p for p in paper_ids if p == target or p == only_paper]
         if not paper_ids:
-            raise ValueError(f'Paper khong ton tai o ca 3 nguon: {only_paper}')
+            raise ValueError(f'Paper khong ton tai o parsed_structure hoac papers: {only_paper}')
     if max_papers is not None:
         paper_ids = paper_ids[:max_papers]
 
@@ -816,7 +784,7 @@ def run_corpus(root: Path, papers_dir: Path | None, bbl_dir: Path | None,
             original_keys = papers['signals'].get('citation_keys_from_original')
             if original_keys:
                 citation_keys = original_keys
-            bbl = inspect_bbl_source(bbl_dir, paper, version, citation_keys=citation_keys)
+            bbl = inspect_bbl_source(papers_dir, paper, version, citation_keys=citation_keys)
             for bbl_row in bbl.get('bbl_audits', []):
                 bbl_audit_rows.append(bbl_row)
                 stats['bbl_files_audited'] += 1
@@ -1189,7 +1157,6 @@ def main():
     ap.add_argument('--root', type=Path, default=None,
                     help='Run the detailed source audit against parsed_structure')
     ap.add_argument('--papers-dir', type=Path, default=None)
-    ap.add_argument('--bbl-dir', type=Path, default=None)
     ap.add_argument('--output', type=Path, default=None,
                     help='Exported reference directory (default: reference_output in export-only mode)')
     ap.add_argument('--report-dir', type=Path, default=Path('dedup_audit_reports'))
@@ -1215,15 +1182,15 @@ def main():
     if args.papers_dir and (find_papers_bib_files is None or parse_papers_bib_file is None):
         ap.error('Thieu papers_bib_loader.py trong cung folder reference_pipeline/')
     issues: list[dict] = []
-    if args.root and (args.papers_dir is None or args.bbl_dir is None):
-        print('[WARN] Source coverage is incomplete. Check --papers-dir and --bbl-dir.')
+    if args.root and args.papers_dir is None:
+        print('[WARN] Source coverage is incomplete. Supply --papers-dir for both .bib and .bbl.')
     synthetic = [] if args.skip_synthetic else run_synthetic(issues)
     corpus = None
     version_audit: list[dict] = []
     no_ref_rows: list[dict] = []
     bbl_audit_rows: list[dict] = []
     if args.root:
-        corpus = run_corpus(args.root, args.papers_dir, args.bbl_dir, args.output,
+        corpus = run_corpus(args.root, args.papers_dir, args.output,
                             args.max_papers, args.only_paper, issues,
                             version_audit, no_ref_rows, bbl_audit_rows)
     save_reports(args.report_dir, synthetic, issues, corpus, version_audit,

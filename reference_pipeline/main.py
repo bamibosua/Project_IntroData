@@ -1,4 +1,4 @@
-"""Extract references from merged.tex and papers/*.bib; export only two files per paper.
+"""Extract references from merged.tex and papers/*.{bib,bbl}; output two files per paper.
 
 Per-publication output:
     reference_output/<paper>/references.bib  (deduplicated)
@@ -7,7 +7,7 @@ Per-publication output:
 Source precedence for each paper version:
     1. parsed_structure/<paper>/<version>/merged.tex
     2. matching .bib files in papers/<paper>/<version>/ (or supported layouts)
-    3. optional .bib/.bbl in --bbl-dir
+    3. matching .bbl files IN THAT SAME papers/ folder (fallback)
 
 The existing parser, normalizer, deduplicator and BibTeX exporter are preserved.
 No original .bib copies are produced. One root-level JSON run report is created.
@@ -25,7 +25,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 # [MOI] Tìm và đọc .bib gốc trong papers/ theo đúng arxiv_id và version.
-from papers_bib_loader import find_papers_bib_files, parse_papers_bib_file
+from papers_bib_loader import (
+    find_papers_bib_files, find_papers_bbl_files, parse_papers_bib_file,
+)
 from reference_extractor import extract_bibitems
 from reference_parser import parse_reference
 from reference_normalizer import normalize_reference
@@ -53,13 +55,12 @@ def _write_reference_statistics(
     *,
     root_dir: Path,
     papers_dir: Path | None,
-    bbl_dir: Path | None,
     max_papers: int | None,
 ) -> None:
     workspace = Path(__file__).resolve().parents[2]
     sources = {}
     for name, folder in (
-        ("parsed_structure", root_dir), ("papers", papers_dir), ("bbl", bbl_dir),
+        ("parsed_structure", root_dir), ("papers", papers_dir),
     ):
         source_path = None
         if folder is not None:
@@ -128,39 +129,6 @@ def _read_reference_files(
     return refs, errors
 
 
-# [SỬA] Trả về trạng thái kiểm tra bbl, kể cả khi không trích xuất được ref.
-def _load_optional_bbl(
-    bbl_dir: Path, paper: str, version: str,
-    *, bbl_issues: list[dict[str, str]] | None = None,
-) -> tuple[list[dict], str, list[str]]:
-    """Use the optional historical bbl/ directory only as a fallback."""
-    if not bbl_dir.is_dir():
-        return [], "missing_bbl_directory", []
-    paper_dir = bbl_dir / paper
-    if not paper_dir.is_dir():
-        return [], "missing_paper_directory", []
-    version_dir = paper_dir / version
-    candidates = ([version_dir] if version_dir.is_dir() else []) + [paper_dir]
-    checked_files = False
-    errors: list[str] = []
-    for folder in candidates:
-        for pattern, reader in (("*.bib", parse_papers_bib_file), ("*.bbl", extract_bibitems)):
-            paths = sorted(path for path in folder.glob(pattern) if path.is_file())
-            if not paths:
-                continue
-            checked_files = True
-            # [SỬA] Chỉ báo lỗi chuyển đổi cho file .bbl đã thực sự được đọc.
-            refs, read_errors = _read_reference_files(
-                paths, reader, bbl_issues=bbl_issues if pattern == "*.bbl" else None,
-            )
-            errors.extend(read_errors)
-            if refs:
-                return refs, "references_found", errors
-    if errors:
-        return [], "read_error", errors
-    return [], ("no_references" if checked_files else "no_bib_or_bbl_files"), []
-
-
 # [MOI] Dọn file output cũ, để mỗi folder paper chỉ giữ references.bib và cite_map.json.
 def _remove_legacy_outputs(output_dir: Path, paper_output: Path) -> None:
     """Remove known old outputs, NEVER arbitrary files or original input data."""
@@ -197,7 +165,6 @@ def _remove_legacy_root_reports(output_dir: Path) -> None:
 def process_dataset(
     root_dir: Path,
     output_dir: Path,
-    bbl_dir: Path | None = None,
     papers_dir: Path | None = None,
     copy_source_bibs: bool = False,  # Kept only for backwards API compatibility.
     max_papers: int | None = None,
@@ -212,10 +179,6 @@ def process_dataset(
         papers_dir = Path(papers_dir).resolve()
         if not papers_dir.is_dir():
             raise FileNotFoundError(f"papers directory not found: {papers_dir}")
-    if bbl_dir is not None:
-        bbl_dir = Path(bbl_dir).resolve()
-        if not bbl_dir.is_dir():
-            print(f"[WARNING] optional --bbl-dir not found: {bbl_dir}")
 
     # The two-file output policy takes precedence over the old copying option.
     if copy_source_bibs:
@@ -233,7 +196,9 @@ def process_dataset(
     # [MOI - JSON] Bộ đếm tổng hợp cho trường "summary" trong báo cáo.
     count_with_refs = 0  # Số bài có ít nhất 1 reference SAU dedup.
     total_versions = 0  # Tổng số version đã duyệt.
-    versions_from_papers = 0  # Số version lấy reference từ papers/*.bib.
+    versions_from_papers = 0  # So version recovered from papers/*.bib.
+    versions_from_papers_bbl = 0  # [NEW] So version recovered from papers/*.bbl.
+    no_ref_paper_ids: list[str] = []  # [NEW] Paper IDs with 0 refs in every version.
     versions_with_no_refs = 0  # Số version không lấy được ref sau parse.
     report_papers: dict[str, dict] = {}  # Thống kê chi tiết theo arxiv_id.
     total_raw_references = 0  # Tổng ref trước dedup trên mọi bài/phiên bản.
@@ -257,73 +222,95 @@ def process_dataset(
         for version_dir in sorted(p for p in paper_dir.iterdir() if p.is_dir()):
             version = version_dir.name
             tex_path = version_dir / "merged.tex"
-            refs: list[dict] = []
-            source = "none"  # Mặc định chưa tìm thấy nguồn reference.
-            errors: list[str] = []  # Lưu lỗi đọc/parse thay vì dừng toàn pipeline.
-            bbl_issues: list[dict[str, str]] = []  # [THÊM] Ghi chú theo file .bbl.
-            total_versions += 1  # [MOI - JSON] Đếm phiên bản đang xử lý.
-            # [THÊM] Phân biệt trạng thái của từng nguồn, kể cả nguồn chưa cấu hình.
+            source = "none"
+            errors: list[str] = []
+            bbl_issues: list[dict[str, str]] = []
+            total_versions += 1
+            # [NEW] Both external formats now live in papers/; no standalone bbl_dir.
             source_checks = {
                 "parsed_structure": "missing_merged_tex",
-                "papers": "not_configured" if papers_dir is None else "not_checked",
-                "bbl": "not_configured" if bbl_dir is None else "not_checked",
+                "papers_bib": "not_configured" if papers_dir is None else "not_checked",
+                "papers_bbl": "not_configured" if papers_dir is None else "not_checked",
             }
             has_merged_tex = tex_path.is_file()
+            normalized: list[dict] = []
+            extracted_count = 0
+            bbl_parse_errors: dict[str, list[str]] = {}
 
-            # [MOI] Ưu tiên extractor cũ: lấy refs từ merged.tex nếu có.
+            def try_normalize(raw_refs: list[dict], source_label: str) -> list[dict]:
+                """Parse per source. A failed source does not prevent trying .bbl."""
+                nonlocal extracted_count
+                extracted_count += len(raw_refs)
+                result: list[dict] = []
+                for ref in raw_refs:
+                    try:
+                        result.append(normalize_reference(parse_reference(ref)))
+                    except Exception as exc:
+                        msg = f"{type(exc).__name__}: {exc}"
+                        errors.append(f"{source_label}/parse_reference: {msg}")
+                        filename = ref.get("source_file")
+                        if source_label == "papers/.bbl" and filename:
+                            bbl_parse_errors.setdefault(str(filename), []).append(msg)
+                return result
+
+            # 1) Existing merged.tex extractor. If no parsed refs, try papers/.
             if has_merged_tex:
                 try:
-                    refs = extract_bibitems(tex_path)
-                    source_checks["parsed_structure"] = "references_found" if refs else "no_references"
-                    if refs:
+                    raw = extract_bibitems(tex_path)
+                    normalized = try_normalize(raw, "merged.tex")
+                    source_checks["parsed_structure"] = (
+                        "references_found" if normalized else
+                        "parse_failed" if raw else "no_references"
+                    )
+                    if normalized:
                         source = "merged.tex"
                 except Exception as exc:
                     source_checks["parsed_structure"] = "read_error"
                     errors.append(f"{tex_path}: {type(exc).__name__}: {exc}")
 
-            # [SỬA] Kiểm tra .bib theo phiên bản, ghi rõ khi thiếu file hoặc lỗi đọc.
-            if not refs and papers_dir is not None:
+            # 2) Existing original .bib extractor, now explicitly under papers/.
+            if not normalized and papers_dir is not None:
                 try:
                     bib_paths = find_papers_bib_files(papers_dir, paper, version)
-                    refs, read_errors = _read_reference_files(bib_paths, parse_papers_bib_file)
+                    raw, read_errors = _read_reference_files(bib_paths, parse_papers_bib_file)
                     errors.extend(read_errors)
-                    if refs:
-                        source_checks["papers"] = "references_found"
+                    normalized = try_normalize(raw, "papers/.bib")
+                    source_checks["papers_bib"] = (
+                        "references_found" if normalized else
+                        "read_error" if read_errors else
+                        "parse_failed" if raw else
+                        "no_references" if bib_paths else "no_bib_files"
+                    )
+                    if normalized:
                         source = "papers/.bib"
                         versions_from_papers += 1
-                    elif read_errors:
-                        source_checks["papers"] = "read_error"
-                    else:
-                        source_checks["papers"] = "no_references" if bib_paths else "no_bib_files"
                 except Exception as exc:
-                    source_checks["papers"] = "read_error"
-                    errors.append(f"{papers_dir}: {type(exc).__name__}: {exc}")
+                    source_checks["papers_bib"] = "read_error"
+                    errors.append(f"papers/.bib: {type(exc).__name__}: {exc}")
 
-            # [SỬA] Ghi kết quả kiểm tra bbl ngay cả khi không tìm được ref.
-            if not refs and bbl_dir is not None:
+            # 3) [NEW] FALLBACK: .bbl files in papers/ for this paper/version.
+            # NEVER reads an old bbl/ directory. Same extract_bibitems/parse pipeline.
+            if not normalized and papers_dir is not None:
                 try:
-                    refs, source_checks["bbl"], read_errors = _load_optional_bbl(
-                        bbl_dir, paper, version, bbl_issues=bbl_issues,
+                    bbl_paths = find_papers_bbl_files(papers_dir, paper, version)
+                    raw, read_errors = _read_reference_files(
+                        bbl_paths, extract_bibitems, bbl_issues=bbl_issues,
                     )
                     errors.extend(read_errors)
-                    if refs:
-                        source = "bbl_dir_fallback"
+                    normalized = try_normalize(raw, "papers/.bbl")
+                    source_checks["papers_bbl"] = (
+                        "references_found" if normalized else
+                        "read_error" if read_errors else
+                        "parse_failed" if raw else
+                        "no_references" if bbl_paths else "no_bbl_files"
+                    )
+                    if normalized:
+                        source = "papers/.bbl"
+                        versions_from_papers_bbl += 1
                 except Exception as exc:
-                    source_checks["bbl"] = "read_error"
-                    errors.append(f"{bbl_dir}: {type(exc).__name__}: {exc}")
+                    source_checks["papers_bbl"] = "read_error"
+                    errors.append(f"papers/.bbl: {type(exc).__name__}: {exc}")
 
-            normalized: list[dict] = []
-            bbl_parse_errors: dict[str, list[str]] = {}
-            for ref in refs:
-                try:
-                    normalized.append(normalize_reference(parse_reference(ref)))
-                except Exception as exc:
-                    message = f"{type(exc).__name__}: {exc}"
-                    errors.append(f"parse_reference: {message}")
-                    # [THÊM] Nhận diện file .bbl có entry nhưng không parse được entry nào.
-                    source_file = ref.get("source_file")
-                    if source == "bbl_dir_fallback" and source_file and Path(source_file).suffix.lower() == ".bbl":
-                        bbl_parse_errors.setdefault(source_file, []).append(message)
             if bbl_parse_errors:
                 successful_files = {ref.get("source_file") for ref in normalized}
                 for filename, failures in bbl_parse_errors.items():
@@ -331,7 +318,7 @@ def process_dataset(
                         bbl_issues.append({
                             "file": filename,
                             "code": "BBL_PARSE_FAILED",
-                            "note": f"All {len(failures)} candidate entries failed to parse. "
+                            "note": f"All {len(failures)} candidate entries failed. "
                                     f"First error: {failures[0]}",
                         })
 
@@ -341,7 +328,7 @@ def process_dataset(
             # [MOI - JSON] Tạo báo cáo từng version từ danh sách ĐÃ parse/normalize.
             version_report[version] = {
                 "reference_count": len(normalized),  # Số ref đã parse để tính raw; chưa dedup.
-                "source": source,  # merged.tex / papers/.bib / bbl_dir_fallback / none.
+                "source": source,  # merged.tex / papers/.bib / papers/.bbl / none.
                 "has_merged_tex": has_merged_tex,
                 "source_checks": source_checks,  # [THÊM] Kết quả riêng của từng nguồn.
                 "errors": errors,  # Danh sách thông báo lỗi (có thể rỗng).
@@ -358,11 +345,11 @@ def process_dataset(
                         reported_bbl_read_errors.add(detail)
             # [SỬA] Thay ghi chú chung bằng mã lỗi có thể lọc trong log và JSON.
             if not normalized:
-                if refs:
+                if extracted_count:
                     issue = "REFERENCE_PARSE_FAILED"
                 elif "read_error" in source_checks.values():
                     issue = "REFERENCE_SOURCE_READ_ERROR"
-                elif {"not_configured", "missing_bbl_directory"}.intersection(source_checks.values()):
+                elif "not_configured" in source_checks.values():
                     issue = "REFERENCE_SOURCE_CHECK_INCOMPLETE"
                 else:
                     issue = "NO_REFERENCES_IN_ALL_SOURCES"
@@ -370,7 +357,7 @@ def process_dataset(
                 version_report[version]["reference_issue"] = issue
                 version_report[version]["note"] = "No references were extracted from the checked sources."
                 details = ", ".join(f"{name}={state}" for name, state in source_checks.items())
-                print(f"[REF ERROR] {publication_id(paper)}/{version} {issue}: {details}")
+                print(f"[NO_REF VERSION] {publication_id(paper)}/{version} {issue}: {details}")
             print(f"{paper}/{version}: {len(normalized)} refs [{source}]")
             for error in errors:
                 if error not in reported_bbl_read_errors:
@@ -419,6 +406,9 @@ def process_dataset(
         total_unique_references += unique_count
         if unique_refs:
             count_with_refs += 1
+        else:
+            no_ref_paper_ids.append(paper)
+            print(f"[NO_REF PAPER] {publication_id(paper)}: 0 references in all checked versions")
         # [MOI - JSON] Lưu kết quả theo arxiv_id, gồm các version và kết quả dedup.
         report_papers[paper] = {
             "status": "with_refs" if unique_refs else "no_refs",  # Có/không trích xuất được ref.
@@ -453,7 +443,8 @@ def process_dataset(
         "papers_with_refs": count_with_refs,  # Bài có ít nhất 1 unique ref.
         "papers_without_refs": papers_without_refs,  # Không extract được ref.
         "versions_total": total_versions,  # Số version đã duyệt.
-        "versions_recovered_from_papers_bib": versions_from_papers,  # Lấy từ .bib gốc.
+        "versions_recovered_from_papers_bib": versions_from_papers,  # .bib
+        "versions_recovered_from_papers_bbl": versions_from_papers_bbl,  # [NEW] .bbl
         "versions_without_refs": versions_with_no_refs,  # Không parse được ref.
     }
     # [MOI - JSON] Ghép summary và kết quả từng bài thành một JSON.
@@ -484,11 +475,15 @@ def process_dataset(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print("[REPORT]", report_path)  # In vị trí file vừa tạo.
+    # [NEW] Reusable ID list for export_papers_without_ref.py (same JSON array format).
+    no_ref_path = output_dir / "no_reference_paper_ids.json"
+    no_ref_path.write_text(json.dumps(no_ref_paper_ids, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"[NO_REF REPORT] {no_ref_path} ({len(no_ref_paper_ids)} papers)")
     # [THÊM] File thống kê dùng cùng dữ liệu với báo cáo của lần chạy này.
     if statistics_path is not None:
         _write_reference_statistics(
             statistics_path, report["summary"], root_dir=root_dir,
-            papers_dir=papers_dir, bbl_dir=bbl_dir, max_papers=max_papers,
+            papers_dir=papers_dir, max_papers=max_papers,
         )
         print("[REF STATISTICS]", statistics_path.resolve())
     # [THÊM] In tổng số ref theo bài, với mẫu số ghi rõ cho từng tỷ lệ.
@@ -515,12 +510,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=default_root)
     parser.add_argument("--output", default="reference_output")
-    # [SỬA] Tự dùng papers/ nếu có; vẫn cho chạy với merged.tex và bbl/ khi thư mục này vắng.
+    # [SỬA] All .bib and .bbl files are located in papers/.
     parser.add_argument("--papers-dir", type=Path, default=default_papers if default_papers.is_dir() else None,
-                        help="Folder containing original .bib files (default: Project_IntroData/papers if present)")
-    # [SỬA] CLI kiểm tra bbl của dự án mặc định khi hai nguồn trước không có ref.
-    parser.add_argument("--bbl-dir", default=Path(__file__).resolve().parents[1] / "bbl",
-                        help="BibTeX/BBL fallback directory (default: Project_IntroData/bbl)")
+                        help="Folder containing original .bib and .bbl files")
     # [MOI] Giới hạn số bài để test; mặc định xử lý tất cả.
     parser.add_argument("--max-papers", type=int, default=None, help="Process N papers for testing")
     # Accept previous command-line option without copying any files.
@@ -536,7 +528,6 @@ if __name__ == "__main__":
         root_dir=args.root,
         output_dir=output_dir,
         papers_dir=args.papers_dir,
-        bbl_dir=Path(args.bbl_dir) if args.bbl_dir else None,
         max_papers=args.max_papers,
         statistics_path=statistics_path,
     )

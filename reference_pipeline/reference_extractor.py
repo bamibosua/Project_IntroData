@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from papers_bib_loader import ENTRY_START_RE as RAW_BIB_ENTRY_RE, parse_papers_bib_file
+
 # 1. Regex cho \bibitem, \reference{key}, \refitem{key}
 EXPLICIT_KEY_RE = re.compile(
     r"\\(?:bibitem|reference|refitem)\s*(?:\[(?P<label>[^\]]*)\]\s*)?\{(?P<key>[^{}]+)\}",
@@ -51,6 +53,27 @@ LIST_ENV_RE = re.compile(
 ITEM_RE = re.compile(r"\\item(?:\s*\[(?P<label>[^\]]*)\])?", flags=re.MULTILINE)
 
 
+# [THÊM] BibLaTeX/Biber lưu entry và metadata bằng các lệnh TeX riêng.
+BIBLATEX_ENTRY_RE = re.compile(
+    r"(?m)^[ \t]*\\entry\s*\{(?P<key>[^{}]+)\}\s*\{(?P<type>[^{}]+)\}"
+)
+BIBLATEX_FIELD_RE = re.compile(r"(?m)^[ \t]*\\field\{([A-Za-z]+)\}\s*\{")
+BIBLATEX_VERB_RE = re.compile(
+    r"(?m)^[ \t]*\\verb\{([A-Za-z]+)\}[ \t]*\n"
+    r"[ \t]*\\verb[ \t]+([^\n]*)\n[ \t]*\\endverb\b"
+)
+BIBLATEX_AUTHOR_RE = re.compile(r"(?m)^[ \t]*\\name\{author\}\{\d+\}\s*\{")
+BIBLATEX_NAME_PART_RE = re.compile(r"\b(given|prefix|family|suffix)\s*=\s*\{")
+BIBLATEX_FIELDS = {
+    "title", "year", "date", "journal", "booktitle", "publisher", "volume",
+    "number", "pages", "address", "edition", "doi", "url", "eprint",
+    "archiveprefix", "primaryclass",
+}
+BIBLATEX_FIELD_ALIASES = {
+    "journaltitle": "journal", "eprinttype": "archiveprefix", "eprintclass": "primaryclass",
+}
+
+
 def remove_latex_comments(text: str) -> str:
     """Remove unescaped % comments while preserving escaped \\%."""
     cleaned_lines = []
@@ -64,20 +87,89 @@ def remove_latex_comments(text: str) -> str:
 
 def read_balanced_group(s: str, start_pos: int) -> tuple[str | None, int]:
     """Đọc khối ngoặc {...} cân bằng bắt đầu từ start_pos."""
-    depth = 0
-    start = -1
-    for i in range(start_pos, len(s)):
-        if s[i] == "\\":
+    if not s.startswith("{", start_pos):
+        return None, len(s)
+    # [SỬA] Bỏ qua cả hai ký tự của \{, \} và \\ khi đọc nhóm TeX.
+    depth = 1
+    pos = start_pos + 1
+    while pos < len(s):
+        if s[pos] == "\\":
+            pos += 2
             continue
-        if s[i] == "{":
-            if depth == 0:
-                start = i + 1
+        if s[pos] == "{":
             depth += 1
-        elif s[i] == "}":
+        elif s[pos] == "}":
             depth -= 1
             if depth == 0:
-                return s[start:i], i + 1
+                return s[start_pos + 1:pos], pos + 1
+        pos += 1
     return None, len(s)
+
+
+def _biblatex_authors(body: str) -> list[str]:
+    match = BIBLATEX_AUTHOR_RE.search(body)
+    if not match:
+        return []
+    _, start = read_balanced_group(body, match.end() - 1)
+    while start < len(body) and body[start].isspace():
+        start += 1
+    names, _ = read_balanced_group(body, start)
+    if names is None:
+        return []
+
+    authors = []
+    # [THÊM] Đọc từng nhóm tên để giữ thứ tự và dấu LaTeX.
+    remaining = remove_latex_comments(names).lstrip()
+    while remaining.startswith("{"):
+        name, pos = read_balanced_group(remaining, 0)
+        if name is None:
+            break
+        parts = {}
+        for component in BIBLATEX_NAME_PART_RE.finditer(name):
+            value, _ = read_balanced_group(name, component.end() - 1)
+            if value:
+                parts[component.group(1)] = value.strip()
+        author = " ".join(parts[field] for field in ("given", "prefix", "family", "suffix") if field in parts)
+        if author:
+            authors.append(author)
+        remaining = remaining[pos:].lstrip()
+    return authors
+
+
+def _extract_biblatex(text: str, source_file: str) -> list[dict[str, Any]]:
+    entries = []
+    headers = list(BIBLATEX_ENTRY_RE.finditer(text))
+    for index, header in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
+        body = text[header.end():end].split(r"\endentry", 1)[0]
+        fields = {}
+        for match in BIBLATEX_FIELD_RE.finditer(body):
+            key = BIBLATEX_FIELD_ALIASES.get(match.group(1), match.group(1))
+            if key in BIBLATEX_FIELDS:
+                value, _ = read_balanced_group(body, match.end() - 1)
+                if value:
+                    fields[key] = value.strip()
+        # [THÊM] URL, DOI và eprint dạng \verb cần giữ nguyên dấu %.
+        for match in BIBLATEX_VERB_RE.finditer(body):
+            key = match.group(1)
+            if key in {"doi", "url", "eprint"}:
+                fields[key] = match.group(2).strip()
+        date = fields.pop("date", "")
+        year = re.search(r"\b\d{4}\b", fields.pop("year", "") or date)
+        if year:
+            fields["year"] = int(year.group())
+        if "pages" in fields:
+            fields["pages"] = re.sub(r"\\bibrangedash\s*", "--", fields["pages"])
+        authors = _biblatex_authors(body)
+        if authors:
+            fields["authors"] = authors
+            fields["author_text"] = " and ".join(authors)
+        entries.append({
+            **fields, "citation_key": header.group("key").strip(),
+            "entry_type": header.group("type").lower(),
+            "raw_content": body.strip(), "source_file": source_file,
+        })
+    return entries
 
 
 def parse_amsrefs_fields(body: str) -> dict[str, Any]:
@@ -380,7 +472,11 @@ def extract_bibitems(tex_path: str | Path) -> list[dict[str, Any]]:
     6. Fallback: Free-form text under Reference headings
     """
     tex_path = Path(tex_path)
-    text = tex_path.read_text(encoding="utf-8", errors="replace")
+    text = tex_path.read_text(encoding="utf-8-sig", errors="replace")
+    is_bbl = tex_path.suffix.lower() == ".bbl"
+    # [THÊM] BibLaTeX dùng entry có cấu trúc để lưu các trường của reference.
+    if is_bbl and (biblatex_refs := _extract_biblatex(text, str(tex_path))):
+        return biblatex_refs
     text = remove_latex_comments(text)
 
     # 1. Explicit macro
@@ -392,6 +488,11 @@ def extract_bibitems(tex_path: str | Path) -> list[dict[str, Any]]:
     ams_refs = _extract_amsrefs(text, str(tex_path))
     if ams_refs:
         return ams_refs
+
+    # [THÊM] Một số file .bbl chứa BibTeX thô, gồm cả kiểu @inbook.
+    if is_bbl and RAW_BIB_ENTRY_RE.search(text):
+        if raw_bib_refs := parse_papers_bib_file(tex_path):
+            return raw_bib_refs
 
     # 3. Embedded BibTeX
     bibtex_refs = _extract_embedded_bibtex(text, str(tex_path))

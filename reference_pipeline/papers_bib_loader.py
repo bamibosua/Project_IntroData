@@ -180,47 +180,43 @@ def _paper_variants(paper: str) -> list[str]:
     return list(dict.fromkeys(variants))
 
 
-def find_papers_bib_files(papers_dir: Path, paper: str, version: str) -> list[Path]:
-    """Find .bib files only belonging to this paper/version.
+def _find_papers_files(papers_dir: Path, paper: str, version: str, suffix: str) -> list[Path]:
+    """Find source files for the EXACT paper/version, never a sibling version.
 
-    Accepted layouts:
-      papers/PAPER/v1/.../*.bib
-      papers/PAPER/*.bib (common to all versions)
-      papers/PAPER/bib/*.bib (common to all versions)
-      papers/PAPERv1/.../*.bib
-
-    Never recursively scan the full papers folder and never read another
-    version (v2) when processing v1.
+    Supported:
+      papers/PAPER/v1/**/{*.bib,*.bbl}
+      papers/PAPER/{*.bib,*.bbl}                 (shared by versions)
+      papers/PAPER/{bib,bibtex,references}/**/*  (shared)
+      papers/PAPERv1/**/*, papers/PAPER_v1/**/*, papers/PAPER-v1/**/*
     """
     if not papers_dir.is_dir():
         return []
     files: set[Path] = set()
-    roots = [papers_dir / variant for variant in _paper_variants(paper)]
-    version_roots = [papers_dir / f"{variant}{version}" for variant in _paper_variants(paper)]
-    version_roots += [papers_dir / f"{variant}_{version}" for variant in _paper_variants(paper)]
-    version_roots += [papers_dir / f"{variant}-{version}" for variant in _paper_variants(paper)]
+    variants = _paper_variants(paper)
+    roots = [papers_dir / variant for variant in variants]
+    version_roots = [papers_dir / f"{variant}{version}" for variant in variants]
+    version_roots += [papers_dir / f"{variant}_{version}" for variant in variants]
+    version_roots += [papers_dir / f"{variant}-{version}" for variant in variants]
+
+    def add_from(folder: Path, recursive: bool) -> None:
+        if not folder.is_dir():
+            return
+        candidates = folder.rglob('*') if recursive else folder.iterdir()
+        files.update(path for path in candidates
+                     if path.is_file() and path.suffix.lower() == suffix)
 
     for root in roots:
         if not root.is_dir():
             continue
-        # Version-specific source files.
-        version_dir = root / version
-        if version_dir.is_dir():
-            files.update(p for p in version_dir.rglob("*.bib") if p.is_file())
-        # Shared files, but never include sibling version subdirectories.
-        files.update(p for p in root.glob("*.bib") if p.is_file())
-        for shared_name in ("bib", "bibtex", "references"):
-            shared_dir = root / shared_name
-            if shared_dir.is_dir():
-                files.update(p for p in shared_dir.rglob("*.bib") if p.is_file())
-
+        add_from(root / version, recursive=True)
+        add_from(root, recursive=False)
+        for shared in ('bib', 'bibtex', 'references'):
+            add_from(root / shared, recursive=True)
     for root in version_roots:
-        if root.is_dir():
-            files.update(p for p in root.rglob("*.bib") if p.is_file())
+        add_from(root, recursive=True)
 
-    # Check path is beneath papers_dir to avoid symlink traversal.
     base = papers_dir.resolve()
-    safe_files = []
+    safe_files: list[Path] = []
     for path in files:
         try:
             path.resolve().relative_to(base)
@@ -228,3 +224,13 @@ def find_papers_bib_files(papers_dir: Path, paper: str, version: str) -> list[Pa
             continue
         safe_files.append(path)
     return sorted(safe_files)
+
+
+def find_papers_bib_files(papers_dir: Path, paper: str, version: str) -> list[Path]:
+    """Return original .bib files from papers/ (unchanged public API)."""
+    return _find_papers_files(papers_dir, paper, version, '.bib')
+
+
+def find_papers_bbl_files(papers_dir: Path, paper: str, version: str) -> list[Path]:
+    """NEW: Return .bbl files located INSIDE papers/, with version isolation."""
+    return _find_papers_files(papers_dir, paper, version, '.bbl')
