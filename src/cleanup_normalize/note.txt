@@ -1,0 +1,464 @@
+BÁO CÁO LỖI CLEANUP VÀ CÁCH SỬA
+
+1. PHẠM VI VÀ KẾT QUẢ
+
+Báo cáo này tập trung vào 53 phiên bản còn lỗi của 35 paper trong đợt sửa
+cleanup gần nhất. Đây là số phiên bản, không phải 53 paper khác nhau.
+
+Các phiên bản này có outline.status = ok từ structure parsing nhưng cleanup
+không xử lý được. Trạng thái ok của structure không bảo đảm mọi cú pháp TeX
+đều được scanner cleanup hỗ trợ hoặc source không có lỗi cú pháp.
+
+Thông báo trước khi sửa:
+- Unclosed math delimiter: $                         : 40 phiên bản.
+- Unclosed math delimiter: $$                        :  4 phiên bản.
+- Unexpected inline math opener inside inline math   :  6 phiên bản.
+- Unclosed math environment: equation*                :  3 phiên bản.
+
+Kết quả sau khi sửa và chạy lại:
+- 53/53 phiên bản chạy cleanup được, không còn lỗi trong nhóm kiểm tra.
+- 48 phiên bản có trạng thái completed sau khi sửa scanner/ngữ cảnh.
+- 5 phiên bản có trạng thái completed_with_warnings vì áp dụng bản sửa
+  cú pháp cụ thể, có lưu trước/sau và vị trí trong source gốc.
+- Kiểm tra lại toàn bộ 220 ca cleanup lỗi có đầu vào ok trước đây:
+  220/220 phiên bản đều chạy được với code hiện tại.
+
+Các outline partial/failed từ structure parsing không thuộc phạm vi 53 ca
+này. Kết quả trên không có nghĩa mọi lỗi upstream đã được sửa.
+
+2. DẤU DOLLAR TRONG CODE BỊ HIỂU NHẦM LÀ TOÁN
+
+Ví dụ: 2511.14102/v2,v3 có shell script:
+  cd "$SPECTER_WORK/downloads"
+  do tar -xzf "downloads/specter-ae-$f.tar.gz"
+
+$SPECTER_WORK và $f là biến shell. Phần giữa các dấu dollar không phải công
+thức toán. Scanner cũ chưa nhận đủ các môi trường code nên đi vào nội dung
+listing, ghép nhầm dollar rồi báo thiếu dấu đóng.
+
+Cách sửa:
+- Nhận diện Verbatim và các biến thể BVerbatim, LVerbatim, SaveVerbatim,
+  Highlighting, bên cạnh các môi trường code đã hỗ trợ.
+- Đọc môi trường tùy biến khai báo bằng lstnewenvironment và
+  DefineVerbatimEnvironment, ví dụ trong 2601.19982, 2609.16079, 2609.16372.
+- Giữ code thành một đối tượng listing nguyên khối; không quét toán hoặc
+  tách câu bên trong. Khai báo tùy biến chỉ áp dụng trong paper hiện tại.
+- Đã kiểm tra $SPECTER_WORK và $f vẫn còn nguyên trong output 2511.14102.
+
+3. NỘI DUNG COMMENT VÀ NHÁNH KHÔNG HOẠT ĐỘNG BỊ QUÉT NHƯ NỘI DUNG BÀI
+
+Ví dụ:
+- 2601.22773: phần comment chứa câu "charged $220 per page.".
+- 2511.14736: phần comment có đoạn nháp "We let $a\to" chưa viết xong.
+- 2601.20817: nhánh \iffalse chứa đoạn toán chưa hoàn chỉnh.
+
+Nguyên nhân: scanner cũ vẫn đọc các đoạn này như nội dung được in. Dấu toán
+trong đoạn nháp hoặc dollar của số tiền làm scanner lệch trạng thái và báo
+lỗi ở một vị trí phía sau. Vì vậy dòng được báo thiếu dollar có thể chỉ là
+nơi phát hiện lỗi, không phải nơi bắt đầu nguyên nhân.
+
+Cách sửa:
+- Bỏ nội dung môi trường comment tiêu chuẩn khỏi nội dung được trích xuất.
+- Tôn trọng khai báo includecomment hoặc định nghĩa lại môi trường comment,
+  tránh luôn coi môi trường được tác giả bật hiển thị là phần cần bỏ.
+- Bỏ khối \iffalse...\fi đóng đủ, không có else ở cấp ngoài và có nesting
+  nhận diện được. Khối không đủ điều kiện này vẫn cần kiểm tra riêng.
+- Không tự thêm dollar vào đoạn nháp vốn không hoạt động.
+
+Phần xử lý nằm ở discarded_end và các điểm gọi trong cleanup_leaves.py.
+Đây là hỗ trợ những trường hợp cụ thể, không thực thi mọi conditional TeX.
+
+4. DOLLAR TRONG ĐỐI SỐ INDEX BỊ ĐỌC NHẦM
+
+Ví dụ: 2601.18853/v3,v4 có đối số \index{...} chứa dollar và các biểu thức
+dùng để sắp xếp/hiển thị chỉ mục.
+
+Nguyên nhân: scanner và bước tách paragraph đi vào metadata chỉ mục, coi
+dollar trong đó là dấu toán của văn bản chính. Lỗi ghép dấu có thể xuất hiện
+rất xa vị trí index ban đầu.
+
+Cách sửa:
+- Bỏ đối số index khỏi nội dung elements.
+- Khi tìm ranh giới paragraph, bỏ qua trọn đối số index có ngoặc cân bằng.
+- Vẫn giữ và xử lý bình thường nội dung bài nằm trước/sau index.
+
+5. PAPER ĐỊNH NGHĨA LẠI \( VÀ \)
+
+Ví dụ: 2511.13847, 2511.15176, 2608.13529, 2609.13576 có khai báo dạng:
+  \def\({\left(}
+  \def\){\right)}
+hoặc dạng renewcommand tương ứng.
+
+Nguyên nhân: trong các paper này, \( và \) được tác giả dùng làm ngoặc toán.
+Scanner cũ luôn coi chúng là dấu mở/đóng math mode nên báo toán inline lồng
+nhau khi gặp chúng bên trong công thức đã mở bằng dollar.
+
+Cách sửa:
+- Đọc khai báo rõ ràng trong preamble và nhận đúng ánh xạ left/right.
+- Mở rộng alias sau khi cắt source segment, giữ tọa độ source gốc.
+- Giới hạn alias trong từng lần transform, rồi khôi phục trạng thái trước
+  khi xử lý paper khác. Không suy đoán mọi macro có tên tương tự.
+
+6. TÁCH PARAGRAPH GIỮA MỘT CÔNG THỨC NHIỀU DÒNG
+
+Ví dụ: 2511.15827, 2511.16488, 2601.19769, 2608.09136, 2609.14240.
+
+Nguyên nhân: cách tách theo mọi dòng trống có thể cắt đôi công thức chứa
+matrix/cases hoặc nội dung nhiều dòng. Mỗi nửa sau đó được quét lại riêng,
+làm dấu mở và dấu đóng không còn nằm trong cùng chuỗi xử lý.
+
+Cách sửa:
+- Dùng paragraph_chunks để chỉ tách dòng trống ngoài công thức/code.
+- Giữ trọn các vùng toán, literal, khai báo và metadata đã nhận diện.
+- Macro văn bản thông thường vẫn có thể chứa nhiều paragraph; không giữ
+  mọi đối số macro thành một paragraph duy nhất.
+
+7. Ô BẢNG RỖNG VÀ NỘI DUNG TRONG SCALEBOX/RESIZEBOX
+
+Ví dụ: 2511.14165/v1,v2 có ô toán rỗng dạng $$ trước dấu & hoặc xuống hàng.
+
+Nguyên nhân: trong ngữ cảnh này, cặp dollar biểu diễn một ô toán không có
+nội dung. Scanner cũ có thể hiểu thành dấu mở display math. Một số bảng còn
+nằm trong scalebox/resizebox nên bước làm sạch chưa đi vào nội dung bảng.
+
+Cách sửa:
+- Đọc đối số nội dung của scalebox/resizebox và làm sạch bảng bên trong.
+- Chỉ bỏ cặp dollar của ô rỗng khi khớp ngữ cảnh ranh giới ô/hàng.
+- Không dùng quy tắc xóa mọi $$ hoặc tự đóng những ô không rỗng bị lỗi.
+- Giữ nội dung code literal nguyên vẹn ngay cả khi nó chứa các ký tự này.
+
+Hình TikZ cũng được giữ thành nội dung đồ họa nguyên khối để dollar trong
+node label không làm lệch việc quét công thức của phần văn bản bên ngoài.
+
+8. EQUATION* ĐÓNG BẰNG \]
+
+Ví dụ: 2511.13627/v1,v2,v3 mở bằng \begin{equation*} nhưng đóng bằng \].
+
+Nguyên nhân: scanner cũ chỉ tìm dấu đóng có tên môi trường giống dấu mở.
+
+Cách sửa:
+- Nhận \] ở vị trí đóng equation* ngoài cùng trong trường hợp này.
+- Vẫn báo lỗi nếu thực sự không có dấu đóng; không coi cuối file là điểm
+  đóng mặc định và không bỏ phần công thức bị lỗi.
+
+9. TEXORPDFSTRING VÀ RANH GIỚI ĐỐI SỐ
+
+Ví dụ: 2511.15666/v1,v2,v3 có tiêu đề dạng:
+  \texorpdfstring{$S^1_\beta \times S^3_{\mf{b}_1,\mf{b}_2}}{S1×S3b1b2}$
+
+Nguyên nhân: texorpdfstring có đối số dùng để in và đối số dùng cho bookmark
+PDF. Nếu giữ cả hai đối số rồi quét dollar trực tiếp, dấu toán đi qua ranh
+giới đối số có thể bị đọc sai; nội dung bookmark cũng bị đưa vào văn bản.
+
+Cách sửa:
+- rendered_tex chọn đối số dùng để in trước khi quét math.
+- Bỏ đối số bookmark khỏi nội dung elements.
+- Không thay thế bên trong code literal, khai báo hoặc metadata đã bảo vệ.
+
+10. HAI NHÓM CẦN SỬA CÚ PHÁP CỤ THỂ TRÊN BẢN XỬ LÝ
+
+10.1. 2601.20494/v3,v4: ngoặc đối số flux nằm sau dollar
+
+File tải về và dòng đã đối chiếu:
+  data/output/papers/2601-20494/v3/numschemes2D.tex:730
+  data/output/papers/2601-20494/v4/numschemes2D.tex:731
+
+Trước:
+  \flux{1}{i+\frac{1}{2}}{j}{\rho_{i,j}^n$}}
+Sau:
+  \flux{1}{i+\frac{1}{2}}{j}{\rho_{i,j}^n}$}
+
+Đã đối chiếu khai báo flux có bốn đối số. Dấu } đóng đối số thứ tư đang nằm
+sau dollar; chuyển chính dấu đó về trước dollar, giữ ngoặc đóng revc bên
+ngoài. Không thêm/bớt biến, chỉ số hay toán tử.
+
+10.2. 2601.18237/v1,v2,v3: dollar và ngoặc bm sai thứ tự trong tiêu đề
+
+File tải về và dòng đã đối chiếu:
+  data/output/papers/2601-18237/v1/SUSY.tex:619
+  data/output/papers/2601-18237/v2/SUSY.tex:619
+  data/output/papers/2601-18237/v3/SUSY.tex:635
+
+Trước:
+  \texorpdfstring{$\bm{\mu\to e\gamma$}}{}
+  \texorpdfstring{\bm{$\mu\to 3e$}}{}
+Sau:
+  \texorpdfstring{$\bm{\mu\to e\gamma}$}{}
+  \texorpdfstring{$\bm{\mu\to 3e}$}{}
+
+Sắp lại dấu để dollar bao ngoài toàn bộ đối số bm. Giữ nguyên cả hai biểu
+thức, kiểu bold và đối số bookmark. title_raw vẫn giữ nguyên source ban đầu;
+chỉ content chuẩn hóa sử dụng tiêu đề đã sửa.
+
+Nguyên tắc chung cho cả 5 phiên bản:
+- Bản sửa nằm trong source_repairs.py, chỉ áp dụng đúng paper/version và
+  chuỗi source đã đối chiếu. Không dùng quy tắc cân bằng ngoặc toàn cục.
+- Không ghi đè file tải về hoặc merged.tex.
+- Ghi code, reason, verified_against, before, after và source_span gốc trong
+  source_repairs của cleaned_nodes.json.
+- Đánh dấu completed_with_warnings để phân biệt với sửa scanner thuần túy.
+- Đã kiểm tra source[source_span] khớp chính xác với before.
+
+11. KIỂM TRA SAU KHI SỬA
+
+- 42 unit/regression tests đạt, gồm cả các trường hợp lỗi thật vẫn phải báo
+  lỗi, phạm vi alias theo paper và khả năng truy vết bản sửa tiêu đề/source.
+- 53 cây xuất riêng có tổng cộng 109140 nodes: ID duy nhất, cha hợp lệ,
+  cây kết nối, không chu trình, source span hợp lệ và leaf counts khớp.
+- Hash source gốc khớp outline; cả 5 bản sửa trỏ đúng tọa độ source ban đầu.
+- Kiểm tra lại 220 ca cleanup lỗi có đầu vào ok: tất cả đều chạy được.
+- Mẫu 200 phiên bản vốn chạy được không phát sinh lỗi mới: 123 kết quả giống
+  trước, 77 thay đổi sau chuẩn hóa. Các thay đổi gồm bỏ comment/index,
+  chuẩn hóa bảng/bookmark và bảo toàn nội dung code.
+
+Các kiểm tra này xác nhận cleanup chạy được và những bất biến cấu trúc đã
+nêu. Chưa biên dịch lại PDF để chứng minh mọi biểu thức hiển thị giống nhau;
+không kết luận mọi lỗi trước đây đều do source LaTeX hỏng hoặc download thiếu.
+
+12. FILE KẾT QUẢ VÀ CÁCH CHẠY
+
+Các đường dẫn dưới đây tính từ src/cleanup_normalize/:
+- cleanup_leaves.py: scanner và pipeline cleanup.
+- source_repairs.py: bản sửa cú pháp có phạm vi cụ thể.
+- test_cleanup_leaves.py: kiểm thử.
+- data/remaining53_review/audit_final/audit.json: kết quả 53 phiên bản.
+- data/remaining53_review/audit_final/versions.csv: danh sách từng phiên bản.
+- data/remaining53_review/audit_final/recovered/<paper>/vN/cleaned_nodes.json:
+  output của 53 phiên bản đã phục hồi trong lần kiểm tra.
+- data/remaining53_review/source_repairs.csv: 5 bản sửa mới, file/dòng và lý do.
+- data/remaining53_review/validation.json: kiểm tra cây, hash, source spans.
+- data/remaining53_review/regression_final.json: so sánh mẫu 200 phiên bản.
+- data/remaining53_review/audit_all220/audit.json: kết quả kiểm tra 220 ca cũ.
+
+Đợt audit xuất output riêng, không ghi đè dataset chính hoặc summary chính.
+Muốn cập nhật đồng bộ dataset, chạy từ thư mục gốc project:
+  .\.venv\Scripts\python.exe src/cleanup_normalize/cleanup_leaves.py --input-root data/output/parsed_structure --output-dir data/output/cleaned_structure
+
+Chạy kiểm thử:
+  .\.venv\Scripts\python.exe -m unittest discover -s src/cleanup_normalize -p test_cleanup_leaves.py -v
+
+13. BỔ SUNG: LỆNH BỐ CỤC VÀ MÔI TRƯỜNG LỌT VÀO PARAGRAPH
+
+Đã rà 25532 file cleaned_nodes.json hiện có. Các kết quả dưới đây là số
+paragraph có dấu hiệu cần kiểm tra, không phải số paper khác nhau:
+- onecolumn: 1737; twocolumn: 1615.
+- pagestyle: 761; thispagestyle: 1278.
+- begin{myverbatim}: 12.
+Nhiều begin khác thuộc công thức hoặc môi trường ngữ nghĩa hợp lệ, vì vậy
+không dùng quy tắc xóa mọi begin/end hoặc mọi macro chưa nhận diện.
+
+13.1. Ví dụ 2511.11752/v1
+
+Trước đây đoạn nguồn [40065,40087] chứa onecolumn và newpage tạo một
+paragraph có content = "\onecolumn". Đây là lỗi chất lượng output, không
+phải exception hay bằng chứng source không biên dịch được.
+
+Sửa: bỏ các lệnh bố cục này; nếu không còn nội dung thì không tạo paragraph
+hay sentence. Bổ sung xử lý hfill/vfill, cleardoublepage, pagestyle,
+thispagestyle, pagenumbering, pagebreak/nopagebreak và các đối số bố cục.
+twocolumn có thể chứa phần văn bản được in trong [...]; phần đó vẫn được giữ.
+
+Paper này còn khai báo ở merged.tex:211:
+  \newenvironment{myverbatim}
+  {\VerbatimEnvironment ... \begin{Verbatim} ...}
+  {\end{Verbatim} ...}
+
+Trước đây scanner chỉ nhận lstnewenvironment/DefineVerbatimEnvironment nên
+không nhận ra wrapper này, làm các dòng Title/Mini-abstract bị tách thành
+paragraph và để lộ begin{myverbatim} trong content.
+
+Sửa: đọc hai thân khai báo có ngoặc cân bằng, yêu cầu marker
+VerbatimEnvironment và cặp begin/end của một môi trường verbatim đã biết.
+Giữ toàn bộ mỗi khối thành figure/subtype=listing, không tách nội dung trong
+khối thành paragraph/sentence. Không tự coi mọi newenvironment là code.
+
+Output sửa riêng của bài có 19 listings tổng cộng, gồm cả các khối verbatim
+khác trong bài. Đã kiểm tra mọi khối myverbatim trong source được giữ nguyên
+trong listing; không còn onecolumn/myverbatim trong paragraph hoặc sentence.
+
+13.2. Môi trường định lý và khung văn bản
+
+- Với các khai báo newtheorem trong preamble, nhận đúng tên môi trường như
+  lem/thm/prop. Bỏ wrapper begin/end, giữ tiêu đề tùy chọn và nội dung.
+- Với quote/quotation/acknowledgments và các wrapper văn bản đã biết, giữ
+  nội dung nhưng bỏ token wrapper.
+- Với minipage/spacing/multicols/adjustwidth, bỏ các tham số bố cục đúng
+  signature, giữ nội dung. Tương tự với tcolorbox/mdframed/framed và
+  newtcolorbox không tham số. Công thức trong khung vẫn là block_formula.
+- Môi trường tùy biến chưa có khai báo/signature được hỗ trợ vẫn được giữ
+  để kiểm tra, thay vì xóa token và làm mất thông tin một cách suy đoán.
+
+13.3. Không giữ file previous khi chạy lại
+
+- Bỏ cơ chế đổi cleaned_nodes.json thành cleaned_nodes.previous.json.
+- Đầu batch, xóa backup đúng tên cleaned_nodes.previous.json trong các
+  folder paper/version thuộc output_dir đã chọn; kiểm tra đường dẫn giải
+  quyết vẫn nằm trong output_dir trước khi xóa.
+- Bỏ kết quả cũ của phiên bản trước khi xử lý. Nếu lần chạy mới thất bại,
+  canonical output không còn dữ liệu cũ và cleanup_run.json ghi failed.
+- Ghi output mới bằng file tạm và thay thế nguyên khối, không để JSON ghi dở.
+- Không xóa những file khác chỉ vì tên có chữ previous; snapshot dùng cho
+  kiểm thử và các trường thống kê previous_error không phải backup output.
+
+Kết quả rà và kiểm tra bổ sung nằm trong data/layout_review/:
+- leaks_before.json: thống kê và các ví dụ trước sửa, chứa cả ứng viên chưa
+  kết luận là lỗi.
+- targeted_results.json: kiểm tra 65 phiên bản có các dấu hiệu liên quan;
+  65/65 chạy được, không còn các lệnh layout mục tiêu trong paragraph/sentence.
+- recovered/2511-11752/v1/cleaned_nodes.json: output sửa riêng để đối chiếu.
+- regression_final.json và audit220/audit.json: kết quả kiểm tra mở rộng.
+
+Các lần kiểm tra bổ sung xuất riêng, không tự chạy lại toàn bộ dataset chính.
+Để cập nhật tất cả paper và summary, dùng lệnh chạy cleanup ở mục 12.
+
+Kết quả kiểm thử sau toàn bộ bản sửa ở mục 13:
+- 48 tests đạt, gồm kiểm tra chạy lại thành công/thất bại không giữ backup,
+  alias verbatim theo từng paper và bảo toàn nội dung trong các khung/layout.
+- 65/65 phiên bản mục tiêu chạy được; không còn onecolumn, twocolumn,
+  pagestyle, thispagestyle hoặc nopagebreak trong paragraph/sentence mẫu.
+- 220/220 ca lỗi cũ có đầu vào ok vẫn chạy được.
+- Mẫu 200 phiên bản vốn chạy tốt: không phát sinh lỗi mới; 62 kết quả giống
+  snapshot trước đợt sửa 53 ca, 138 thay đổi. Snapshot này cũ hơn bản sửa ở
+  mục 13, nên số thay đổi bao gồm cả sửa scanner/comment/math trước đó.
+  So sánh không khẳng định toàn bộ nội dung giống nhau từng byte.
+
+14. BỔ SUNG: MACRO TÊN PHƯƠNG PHÁP, URL VÀ KÝ TỰ ESCAPED CÒN TRONG PROSE
+
+14.1. Ví dụ đã đối chiếu source
+
+Paper 2511.11740/v1, merged.tex:38:
+  \newcommand{\tool}{ExpertAD\xspace}
+Tại dòng 199, source dùng:
+  Our experiments show that \tool reduces ... 20\% ... 25\% ...
+Output cũ vẫn còn tool và escaped percent. Sau chuẩn hóa:
+  Our experiments show that ExpertAD reduces average collision rates by up
+  to 20% and inference latency by 25% compared to prior methods.
+
+Paper 2609.12835/v1, merged.tex:19:
+  \newcommand{\method}{HemaHier\xspace}
+Tại dòng 76:
+  Code is available at \url{https://github.com/xmindflow/HemaHier}.
+Sau chuẩn hóa:
+  Code is available at https://github.com/xmindflow/HemaHier.
+Các lời gọi method{} trong prose được thay bằng HemaHier, không còn {} rỗng.
+
+14.2. Nguyên nhân
+
+Scanner trước đây chủ động giữ các macro chưa xử lý để tránh mất nội dung.
+Vì vậy bài có thể completed nhưng content vẫn còn lệnh LaTeX. Đây là thiếu
+sót chuẩn hóa văn bản, không đồng nghĩa source lỗi hoặc parser thất bại.
+Trong JSON, hai dấu backslash biểu diễn một backslash thực của LaTeX; phần
+escape JSON tự nó không phải lỗi cần xóa.
+
+14.3. Cách sửa và giới hạn
+
+- text_macro_definitions đọc khai báo preamble, chỉ resolve macro văn bản
+  không tham số có nội dung hằng, wrapper chữ đã biết và alias kiểm soát được.
+- Hỗ trợ newcommand, renewcommand, providecommand, DeclareRobustCommand,
+  def/gdef với signature không tham số; không chạy macro TeX tổng quát.
+- Alias có giới hạn độ sâu/độ dài. Chu trình, tham số, macro chưa biết,
+  nội dung toán, assignment hoặc khai báo xung đột được giữ nguyên.
+- Nếu phát hiện tên đó khai báo lại trong body, không mở rộng tên đó. Với
+  conditional chưa xác định trong preamble, không lấy các khai báo phía sau
+  làm hằng đã xác minh. Macro trong nhóm cục bộ không đưa vào alias toàn bài.
+- Khai báo chỉ có hiệu lực trong paper đang xử lý; không truyền sang paper sau.
+- normalize_prose_macros chuyển url/nolinkurl thành địa chỉ thuần, href thành
+  nhãn (URL). Không bỏ địa chỉ chỉ vì đã có nhãn hiển thị.
+- Chuyển escaped percent, ampersand, underscore, hash và dollar trong prose
+  sang ký tự hiển thị. Không thay trong math hoặc các vùng literal.
+
+Ví dụ href:
+  Trước: \href{https://example.org}{our repository}
+  Sau:   our repository (https://example.org)
+
+14.4. Bảo toàn trạng thái và cấu trúc
+
+Bước này chạy SAU khi parser đã tạo cây. Không chèn kết quả mở rộng trở lại
+scanner công thức nên dollar hoặc percent trong URL không tạo math/comment
+mới. Không đổi node_id, parent_id, order, spans, leaf counts hoặc cleanup_status.
+Block_formula, listing/verbatim, TikZ, citation keys, includegraphics và các
+đối số macro chưa biết được bảo vệ. raw source và title_raw vẫn giữ nguyên.
+Nếu lượt chuẩn hóa cuối không xác định được ranh giới math, phần còn lại giữ
+nguyên; không đoán dấu đóng và không sửa trạng thái parser để che lỗi đầu vào.
+
+Trường text_macro_normalization của output ghi các định nghĩa resolve được
+và số lượt thay thế. Số lượt này tính cả aggregate lẫn sentence, không phải số
+lời gọi duy nhất trong source và không phải số citation được matching.
+
+14.5. Kiểm tra và output
+
+- 56 tests đạt, bao gồm macro có tham số/xung đột/chu trình phải giữ nguyên,
+  không rò alias giữa paper, xử lý liên kết và giữ math/citation/code.
+- data/macro_review/check_all_ok.py kiểm tra toàn bộ các phiên bản status=ok
+  trong summary chính trước audit; không ghi đè dataset chính.
+- data/macro_review/all_ok_report.json ghi số phiên bản, lỗi hồi quy nếu có,
+  thống kê macro và hash code. per_version.jsonl lưu kết quả từng phiên bản.
+- data/macro_review/structure_regression.json so sánh cây và math/listing
+  với snapshot trước bản sửa trên mẫu 200 phiên bản.
+- data/macro_review/recovered/ có hai output ví dụ 2511.11740/v1 và
+  2609.12835/v1. Output chính cần chạy lại cleanup bằng lệnh ở mục 12.
+
+KẾT QUẢ HOÀN TẤT ĐỢT MACRO
+- Đã chạy kiểm tra đủ 23990/23990 phiên bản đang có status=ok trong summary
+  chính: tất cả chạy được, 0 lỗi mới; ID duy nhất và liên kết cha hợp lệ.
+- 15962 phiên bản có ít nhất một lần chuẩn hóa macro/ký tự hiển thị.
+- Mẫu đối chiếu trước/sau 200 phiên bản: trạng thái, cấu trúc, ID, cha, thứ
+  tự, source span, leaf counts giữ nguyên; block_formula và listing giữ
+  nguyên nội dung. 130 phiên bản trong mẫu thay đổi content văn bản.
+- Một số số lượt thay thế: tool=3886, method=13894, url=33078, href=13033,
+  nolinkurl=566, escaped percent=444328. Đây là lượt trên các node, có tính
+  aggregate, không phải số paper hoặc số lời gọi duy nhất trong source.
+- Kiểm tra toàn bộ mất khoảng 372 giây với 8 worker; hash code trong
+  all_ok_report.json khớp code đã kiểm tra. 56 tests đều đạt.
+- Đợt này không ghi đè output/summary dataset chính; chỉ xuất lại 2 ví dụ
+  trong data/macro_review/recovered. Các file chính còn nội dung cũ cho tới
+  khi chạy lại cleanup theo lệnh ở mục 12.
+
+15. BỔ SUNG: THÔNG TIN ĐẦU/CHÂN TRANG BỊ GIỮ THÀNH PARAGRAPH
+
+Ví dụ 2609.12835/v1 có authorrunning và titlerunning sau institute, trước
+abstract. Trước đây hai lệnh lọt qua danh sách metadata và được tạo thành
+một paragraph cùng một sentence. Đây là thông tin đầu trang phục vụ PDF,
+không phải nội dung thân bài cần tạo node.
+
+Đã rà source trên toàn bộ parsed_structure hiện tại, ghi số lần xuất hiện
+vào data/header_review/source_command_counts.json. Các số này tính cả
+comment/khai báo, không đồng nghĩa từng lần xuất hiện đều là lỗi output.
+Các lệnh đã bổ sung xử lý:
+- authorrunning, titlerunning, runningauthor, runningtitle, shortauthors,
+  shorttitle, markright: một đối số bắt buộc.
+- markboth: hai đối số bắt buộc.
+- fancyhead, fancyfoot, fancyhf, lhead, chead, rhead, lfoot, cfoot, rfoot:
+  một option tùy chọn và một đối số bắt buộc.
+
+header_command_end đọc signature có ngoặc cân bằng rồi bỏ cả lệnh lẫn
+đối số. Không giữ tên tác giả/tiêu đề đầu trang thành câu. Không nuốt nhóm
+ngoặc hoặc văn bản theo sau các đối số đã xác định. Lệnh không đủ đối số
+không bị xóa suy đoán. Không áp dụng quy tắc tên chứa head/title nói chung.
+Áp dụng trong body và bước chuẩn hóa text/caption; math và vùng verbatim
+vẫn giữ nguyên, không xóa những ví dụ literal về các lệnh này trong code.
+
+Đã kiểm tra 2609.12835/v1:
+- Trạng thái completed, 143 node giảm còn 141; paragraph giảm 26 xuống 25.
+- Sentence giảm từ 93 xuống 92: bỏ sentence chỉ chứa thông tin đầu trang.
+- 4 block_formula, 3 hình, 2 bảng giữ nguyên cả số lượng lẫn content so với
+  bản xuất mẫu sau đợt sửa macro. Không còn paragraph/sentence rỗng.
+- Không còn authorrunning hoặc titlerunning trong prose.
+- Khi bỏ node metadata, ID sinh theo thứ tự của các node phía sau có thể
+  thay đổi; cần tạo lại dedup/integration nếu dùng output mới cho M3.
+
+60 tests đạt, gồm kiểm tra từng signature, ngoặc lồng nhau, metadata có
+dollar không cân bằng, bảo toàn văn bản sau lệnh và math/verbatim.
+data/header_review/paper_check.json ghi kết quả bài mẫu;
+data/header_review/regression.json ghi kiểm tra trên mẫu paper khác.
+Mẫu hồi quy gồm 243 phiên bản: 238 đầu vào ok đều cleanup được, không có
+lỗi mới; 5 đầu vào partial được ghi nhận và không đưa qua cleanup thường.
+
+Chạy cleanup thử riêng paper, từ thư mục gốc project:
+  python src/cleanup_normalize/cleanup_leaves.py --input-root data/output/parsed_structure/2609-12835 --output-dir data/output/cleanup-test-2609-12835
+
+Output thử nằm ở:
+  data/output/cleanup-test-2609-12835/2609-12835/v1/cleaned_nodes.json
+Không dùng folder cleaned_structure toàn bộ làm output-dir cho lần thử một
+paper vì summary của lần thử chỉ thống kê paper được chọn. Dataset chính
+chưa bị ghi đè bởi lần thử này.
