@@ -1,8 +1,13 @@
-"""Export parsed references to a BibTeX file."""
+"""Export parsed references to BibTeX and optionally JSONL."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+from typing import TextIO
+
+# [SỬA] Import theo cấu trúc package mới của pipeline.
+from ..extraction.reference_extractor import read_balanced_group
 
 VALID_TYPES = {
     "article", "book", "inproceedings", "phdthesis",
@@ -179,8 +184,59 @@ def _build_fields(ref: dict, entry_type: str) -> dict:
     return fields
 
 
-def export_bibtex(refs: list[dict], output_path) -> None:
+# [THÊM] Chỉ tách "and" ở ngoài ngoặc để giữ nguyên tên tác giả tập thể.
+_AUTHOR_TOKENS = re.compile(r"\\.|[{}]|(?<!\S)and(?!\S)", re.IGNORECASE)
+
+
+def _split_bibtex_authors(value: str) -> list[str]:
+    pieces = []
+    start = depth = 0
+    for match in _AUTHOR_TOKENS.finditer(value):
+        token = match.group()
+        if token == "{":
+            depth += 1
+        elif token == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0 and token.lower() == "and":
+            pieces.append(value[start:match.start()])
+            start = match.end()
+    pieces.append(value[start:])
+
+    authors = []
+    for piece in pieces:
+        author = piece.strip()
+        if author.startswith("{"):
+            inner, end = read_balanced_group(author, 0)
+            if inner is not None and end == len(author):
+                author = inner.strip()
+        if author:
+            authors.append(author)
+    return authors
+
+
+def _jsonl_record(paper_id: str, entry_type: str, key: str, fields: dict[str, str]) -> dict:
+    year = fields.get("year", "")
+    return {
+        "arxiv_id": paper_id,
+        "citation_key": key,
+        "entry_type": entry_type,
+        "title": fields.get("title", ""),
+        "authors": _split_bibtex_authors(fields.get("author", "")),
+        "year": int(year) if re.fullmatch(r"\d{4}", year) else None,
+        "doi": fields.get("doi", ""),
+        "journal": fields.get("journal", ""),
+        "url": fields.get("url", ""),
+    }
+
+
+def export_bibtex(
+    refs: list[dict], output_path, *, jsonl: TextIO | None = None, paper_id: str = "",
+) -> None:
+    if jsonl is not None and not paper_id:
+        raise ValueError("paper_id is required for JSONL export")
+
     lines = []
+    jsonl_lines = []
     seen_keys: set[str] = set()
 
     for i, ref in enumerate(refs):
@@ -196,11 +252,17 @@ def export_bibtex(refs: list[dict], output_path) -> None:
         ordered += [k for k in fields if k not in order]   # trường dư xuất cuối
 
         width = max((len(k) for k in ordered), default=0)
-        body = ",\n".join(
-            f"  {k.ljust(width)} = "
-            f"{{{_clean_value(fields[k], escape=k not in NO_ESCAPE_FIELDS)}}}"
+        # [THÊM] BibTeX và JSONL dùng chung citation key và các trường đã chuẩn hóa.
+        clean_fields = {
+            k: _clean_value(fields[k], escape=k not in NO_ESCAPE_FIELDS)
             for k in ordered
-        )
+        }
+        body = ",\n".join(f"  {k.ljust(width)} = {{{value}}}" for k, value in clean_fields.items())
         lines.append(f"@{entry_type}{{{key},\n{body}\n}}\n")
+        if jsonl is not None:
+            record = _jsonl_record(paper_id, entry_type, key, clean_fields)
+            jsonl_lines.append(json.dumps(record, ensure_ascii=False) + "\n")
 
     Path(output_path).write_text("\n".join(lines), encoding="utf-8")
+    if jsonl is not None:
+        jsonl.writelines(jsonl_lines)

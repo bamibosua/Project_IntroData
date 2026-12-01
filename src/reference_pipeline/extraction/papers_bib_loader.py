@@ -11,7 +11,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-ENTRY_START_RE = re.compile(r"(?m)^[ \t]*@([a-zA-Z][\w-]*)\s*([\{(])")
+# [SỬA] Nhận entry có số thứ tự hoặc dấu ngoặc kép đứng trước @ ở đầu dòng.
+ENTRY_START_RE = re.compile(
+    r'(?m)^[ \t]*(?:[0-9]+[ \t]*|"[ \t]*)?'
+    r'(?P<header>@(?P<entry_type>[a-zA-Z][\w-]*)\s*[{(])'
+)
 FIELD_RE = re.compile(r"([a-zA-Z][\w-]*)\s*=\s*", re.ASCII)
 SKIP_ENTRY_TYPES = {"comment", "preamble", "string"}
 
@@ -133,7 +137,7 @@ def iter_papers_bib_file(
             cursor = m.end()
             continue
         body, cursor = parsed
-        entry_type = m.group(1).lower()
+        entry_type = m.group("entry_type").lower()
         if entry_type in SKIP_ENTRY_TYPES:
             continue
         citation_key = body.split(",", 1)[0].strip()
@@ -159,7 +163,8 @@ def iter_papers_bib_file(
             "citation_key": citation_key,
             "entry_type": entry_type,
             "source_file": str(path),
-            "raw_content": text[m.start():cursor],
+            # [SỬA] Giữ nội dung BibTeX từ @ tới dấu đóng, bỏ ký tự bọc bên ngoài.
+            "raw_content": text[m.start("header"):cursor],
         })
         yield entry
 

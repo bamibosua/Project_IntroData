@@ -1,8 +1,15 @@
 """Extract references from merged.tex and papers/*.{bib,bbl}; output two files per paper.
 
 Per-publication output:
-    reference_output/<paper>/references.bib  (deduplicated)
-    reference_output/<paper>/cite_map.json   (citation-key remapping; empty if none)
+    reference_output/papers_with_ref/<paper>/    for papers with at least one reference
+    reference_output/papers_without_ref/         for papers with zero references
+    ├── empty_merged_tex/<paper>/               all checked versions have empty TeX
+    └── manual_references/<paper>/              hand-written bibliography evidence
+
+Papers awaiting diagnosis are directly under papers_without_ref/.
+
+Each paper folder contains references.bib and cite_map.json.
+The output root receives bibtex.jsonl for the completed run.
 
 Source precedence for each paper version:
     1. parsed_structure/<paper>/<version>/merged.tex
@@ -18,21 +25,38 @@ import argparse
 import json   # [MOI] Ghi cite_map.json và báo cáo JSON của tất cả bài báo.
 import re
 import shutil # [MOI] Xóa file/thư mục output cũ do pipeline trước tạo ra.
+import sys
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import TextIO
+
+# [SỬA] Hỗ trợ chạy file trực tiếp và import qua package reference_pipeline.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    __package__ = "reference_pipeline"
+
 
 # [MOI] Tìm và đọc .bib gốc trong papers/ theo đúng arxiv_id và version.
-from papers_bib_loader import (
+from .extraction.papers_bib_loader import (
     find_papers_bib_files, find_papers_bbl_files, parse_papers_bib_file,
 )
-from reference_extractor import extract_bibitems
-from reference_parser import parse_reference
-from reference_normalizer import normalize_reference
-from reference_deduplicator import deduplicate_references, build_cite_map
-from reference_exporter import export_bibtex
+from .extraction.reference_extractor import extract_bibitems
+from .processing.reference_parser import parse_reference
+from .processing.reference_normalizer import normalize_reference
+from .processing.reference_deduplicator import deduplicate_references, build_cite_map
+from .exporting.reference_exporter import export_bibtex
+from .extraction.reference_diagnostics import diagnose_no_references, merged_tex_path
+from .exporting.reference_output_layout import (
+    NO_REF_GROUPS, PAPER_OUTPUT_GROUPS, PAPERS_WITHOUT_REF, place_paper_output,
+)
+
+
+# [SỬA] Sau khi chuyển vào src, dữ liệu vẫn nằm ở thư mục Project_IntroData.
+PROJECT_DIR = Path(__file__).resolve().parents[2]
+WORKSPACE_DIR = PROJECT_DIR.parent
 
 
 def publication_id(arxiv_id: str) -> str:
@@ -57,7 +81,6 @@ def _write_reference_statistics(
     papers_dir: Path | None,
     max_papers: int | None,
 ) -> None:
-    workspace = Path(__file__).resolve().parents[2]
     sources = {}
     for name, folder in (
         ("parsed_structure", root_dir), ("papers", papers_dir),
@@ -65,8 +88,8 @@ def _write_reference_statistics(
         source_path = None
         if folder is not None:
             source_path = (
-                folder.relative_to(workspace).as_posix()
-                if folder.is_relative_to(workspace) else str(folder)
+                folder.relative_to(WORKSPACE_DIR).as_posix()
+                if folder.is_relative_to(WORKSPACE_DIR) else str(folder)
             )
         sources[name] = {
             "path": source_path,
@@ -180,6 +203,10 @@ def process_dataset(
         if not papers_dir.is_dir():
             raise FileNotFoundError(f"papers directory not found: {papers_dir}")
 
+    # [THÊM] Thư mục kết quả phải khác thư mục dữ liệu gốc khi chuyển nhóm.
+    if output_dir in (root_dir, papers_dir):
+        raise ValueError("--output must be separate from the input directories")
+
     # The two-file output policy takes precedence over the old copying option.
     if copy_source_bibs:
         print("[INFO] Ignoring copy_source_bibs=True: output keeps only two files per paper.")
@@ -190,15 +217,52 @@ def process_dataset(
             raise ValueError("max_papers must be a positive integer")
         paper_dirs = paper_dirs[:max_papers]
 
-    output_dir.mkdir(parents=True, exist_ok=True)
+    # [THÊM] Luôn tạo cả hai nhóm, kể cả khi một nhóm không có paper.
+    for group in PAPER_OUTPUT_GROUPS:
+        (output_dir / group).mkdir(parents=True, exist_ok=True)
+    # [THÊM] Luôn tạo hai thư mục phân loại kết quả 0 reference.
+    for group in NO_REF_GROUPS:
+        (output_dir / PAPERS_WITHOUT_REF / group).mkdir(parents=True, exist_ok=True)
     _remove_legacy_root_reports(output_dir)
 
+    # [THÊM] Ghi dần vào file tạm và chỉ công bố JSONL khi cả lượt chạy hoàn tất.
+    jsonl_path = output_dir / "bibtex.jsonl"
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=output_dir,
+            prefix=".bibtex-", suffix=".tmp", delete=False,
+        ) as jsonl:
+            temporary_path = Path(jsonl.name)
+            summary = _process_paper_dirs(
+                paper_dirs, output_dir, jsonl, root_dir=root_dir, papers_dir=papers_dir,
+                max_papers=max_papers, statistics_path=statistics_path,
+            )
+        temporary_path.replace(jsonl_path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    print("[BIBTEX JSONL]", jsonl_path)
+    return summary
+
+
+def _process_paper_dirs(
+    paper_dirs: list[Path],
+    output_dir: Path,
+    jsonl: TextIO,
+    *,
+    root_dir: Path,
+    papers_dir: Path | None,
+    max_papers: int | None,
+    statistics_path: Path | None,
+) -> dict[str, int]:
     # [MOI - JSON] Bộ đếm tổng hợp cho trường "summary" trong báo cáo.
     count_with_refs = 0  # Số bài có ít nhất 1 reference SAU dedup.
     total_versions = 0  # Tổng số version đã duyệt.
     versions_from_papers = 0  # So version recovered from papers/*.bib.
     versions_from_papers_bbl = 0  # [NEW] So version recovered from papers/*.bbl.
     no_ref_paper_ids: list[str] = []  # [NEW] Paper IDs with 0 refs in every version.
+    no_ref_group_counts: Counter[str] = Counter()  # [THÊM] Thống kê nguyên nhân đã phân nhóm.
     versions_with_no_refs = 0  # Số version không lấy được ref sau parse.
     report_papers: dict[str, dict] = {}  # Thống kê chi tiết theo arxiv_id.
     total_raw_references = 0  # Tổng ref trước dedup trên mọi bài/phiên bản.
@@ -212,16 +276,13 @@ def process_dataset(
 
     for paper_dir in paper_dirs:
         paper = paper_dir.name
-        paper_output = output_dir / paper
-        paper_output.mkdir(parents=True, exist_ok=True)
-        _remove_legacy_outputs(output_dir, paper_output)
         version_references: dict[str, list[dict]] = {}
         # [MOI - JSON] Mỗi version lưu số refs, nguồn và lỗi (nếu có).
         version_report: dict[str, dict] = {}
 
         for version_dir in sorted(p for p in paper_dir.iterdir() if p.is_dir()):
             version = version_dir.name
-            tex_path = version_dir / "merged.tex"
+            tex_path = merged_tex_path(version_dir)
             source = "none"
             errors: list[str] = []
             bbl_issues: list[dict[str, str]] = []
@@ -387,7 +448,15 @@ def process_dataset(
         for ref in unique_refs:
             ref["source_arxiv_id"] = paper
 
-        export_bibtex(unique_refs, paper_output / "references.bib")
+        # [SỬA] Chẩn đoán TeX chỉ khi mọi phiên bản đều không cho ra reference.
+        no_ref_diagnosis = diagnose_no_references(paper_dir) if not unique_refs else None
+        paper_output = place_paper_output(
+            output_dir, paper, has_references=bool(unique_refs),
+            no_ref_group=no_ref_diagnosis["group"] if no_ref_diagnosis else None,
+        )
+        _remove_legacy_outputs(output_dir, paper_output)
+        # [THÊM] Xuất JSONL trực tiếp từ cùng kết quả dedup của paper.
+        export_bibtex(unique_refs, paper_output / "references.bib", jsonl=jsonl, paper_id=pub_id)
         # [MOI] Luôn tạo cite_map.json, kể cả khi mapping rỗng (không đổi key).
         # Preserve the legacy format: {"2511.11709": {"old": "canonical"}}.
         (paper_output / "cite_map.json").write_text(
@@ -420,8 +489,12 @@ def process_dataset(
             "citation_key_replacements": len(cite_map),  # Số key cần đổi tên.
             "ambiguous_citation_keys": ambiguous,  # Key mapping nhập nhằng cần kiểm tra.
             "dedup_issues": dedup_issues,  # [THÊM] Bằng chứng để tra lại từng bài.
+            "output_dir": paper_output.relative_to(output_dir).as_posix(),
             "output_files": ["references.bib", "cite_map.json"],  # Hai file trên mỗi bài.
         }
+        if no_ref_diagnosis is not None:
+            report_papers[paper]["no_ref_diagnosis"] = no_ref_diagnosis
+            no_ref_group_counts[no_ref_diagnosis["group"] or "unclassified"] += 1
         print(
             f"[DONE] {paper}: {raw_count} "
             f"raw -> {unique_count} unique; removed={removed_count} "
@@ -463,7 +536,8 @@ def process_dataset(
             "papers_with_dedup_issues": papers_with_dedup_issues,
             "dedup_issue_counts": dict(sorted(dedup_issue_counts.items())),
             "reference_issue_counts": dict(sorted(reference_issue_counts.items())),  # [THÊM]
-            "bbl_conversion_issue_counts": dict(sorted(bbl_issue_counts.items())),  # [THÊM]
+            "bbl_conversion_issue_counts": dict(sorted(bbl_issue_counts.items())),
+            "papers_without_refs_by_group": dict(sorted(no_ref_group_counts.items())),  # [THÊM]
         },
         "papers": report_papers,
     }
@@ -504,9 +578,9 @@ def process_dataset(
 
 
 if __name__ == "__main__":
-    project_dir = Path(__file__).resolve().parents[1]
-    default_root = project_dir / "parsed_structure" / "parsed_structure"
-    default_papers = project_dir / "papers"
+    # [SỬA] Đọc parsed_structure và papers từ thư mục gốc của repo.
+    default_root = PROJECT_DIR / "parsed_structure" / "parsed_structure"
+    default_papers = PROJECT_DIR / "papers"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=default_root)
     parser.add_argument("--output", default="reference_output")
@@ -520,7 +594,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     # [THÊM] Chỉ lần chạy toàn bộ corpus của dự án cập nhật JSON trong Jupyter Book.
     output_dir = Path(args.output)
-    report_dir = project_dir.parent / "Report_Intro_Data"
+    report_dir = WORKSPACE_DIR / "Report_Intro_Data"
     statistics_path = output_dir / "reference_statistics.json"
     if args.max_papers is None and args.root.resolve() == default_root.resolve() and report_dir.is_dir():
         statistics_path = report_dir / "milestone2" / "reference_statistics.json"

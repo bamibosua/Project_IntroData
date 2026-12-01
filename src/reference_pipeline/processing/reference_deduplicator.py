@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 # [THÊM] Bỏ qua chênh lệch do cách viết DOI, arXiv ID hoặc tiêu đề.
-from reference_normalizer import normalize_arxiv_id, normalize_doi, normalize_text
+# [SỬA] Import theo cấu trúc package mới của pipeline.
+from .reference_normalizer import normalize_arxiv_id, normalize_doi, normalize_text
 
 
 # [SỬA] Giữ thứ tự matching và trả về trường đã dùng để giải thích cảnh báo.

@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from reference_classify import classify_reference
+# [SỬA] Import theo cấu trúc package mới của pipeline.
+from .reference_classify import classify_reference
 
 
 YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")

@@ -1,10 +1,9 @@
 """Audit reference exports and report papers with zero extracted references.
 
-Put this file in reference_pipeline/ beside reference_deduplicator.py,
-reference_normalizer.py, reference_parser.py and papers_bib_loader.py.
+This command uses the extraction, processing and exporting packages under src/reference_pipeline/.
 
 Usage (from the workspace root):
-    python Project_IntroData/reference_pipeline/reference_dedup_audit.py --output reference_output
+    python Project_IntroData/src/reference_pipeline/reference_dedup_audit.py --output reference_output
     Use --root to run the detailed source and deduplication audit.
 
 The audit DOES NOT modify the original reference_deduplicator.py or paper outputs.
@@ -16,6 +15,7 @@ import argparse
 import csv
 import json
 import re
+import sys
 import tempfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -24,14 +24,22 @@ from stat import S_ISREG
 from time import monotonic
 from typing import Any
 
-from reference_deduplicator import deduplicate_references, build_cite_map
-from reference_normalizer import normalize_reference, normalize_doi, normalize_arxiv_id, normalize_text
-from reference_extractor import extract_bibitems, remove_latex_comments, REF_HEADING_RE
-from reference_parser import parse_reference
-from reference_exporter import _make_key, export_bibtex
+# [SỬA] Hỗ trợ chạy file trực tiếp và import qua package reference_pipeline.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    __package__ = "reference_pipeline"
+
+
+from .processing.reference_deduplicator import deduplicate_references, build_cite_map
+from .extraction.reference_diagnostics import manual_reference_evidence, merged_tex_path
+from .processing.reference_normalizer import normalize_reference, normalize_doi, normalize_arxiv_id, normalize_text
+from .extraction.reference_extractor import extract_bibitems, remove_latex_comments, REF_HEADING_RE
+from .processing.reference_parser import parse_reference
+from .exporting.reference_exporter import _make_key, export_bibtex
+from .exporting.reference_output_layout import iter_paper_output_dirs, paper_output_paths
 
 try:
-    from papers_bib_loader import (find_papers_bib_files, find_papers_bbl_files,
+    from .extraction.papers_bib_loader import (find_papers_bib_files, find_papers_bbl_files,
         iter_papers_bib_file, parse_papers_bib_file)
 except ImportError:
     find_papers_bib_files = None
@@ -296,7 +304,11 @@ def validate_paper(paper: str, versions: dict[str, list[dict]],
               {'targets': targets})
 
     if output_dir:
-        paper_dir = output_dir / paper
+        # [SỬA] Tìm file xuất trong hai nhóm trước, rồi đến layout cũ.
+        paper_dir = next(
+            (path for path in paper_output_paths(output_dir, paper) if path.is_dir()),
+            output_dir / paper,
+        )
         bib = paper_dir / 'references.bib'
         cm = paper_dir / 'cite_map.json'
         if not bib.exists():
@@ -339,40 +351,6 @@ def _safe_text(path: Path) -> str:
     return path.read_text(encoding='utf-8-sig', errors='replace')
 
 
-# [THÊM] Dùng heading nguyên cụm và dấu hiệu trong nội dung để tìm reference viết tay.
-_REFERENCE_TITLES = r'(?:references?(?: and notes)?|bibliography|works cited|literature cited|reference list)'
-_MANUAL_HEADING_RE = re.compile(
-    r'^[ \t]*(?:(?:\\(?:chapter|section|subsection|subsubsection|paragraph|textbf|textsc|centerline)'
-    r'\*?(?:\[[^\]\n]*\])?[ \t]*\{|\{[ \t]*\\(?:bfseries|bf|large)\b)'
-    rf'[ \t]*(?P<wrapped>{_REFERENCE_TITLES})[ \t]*\}}'
-    rf'|(?P<plain>{_REFERENCE_TITLES})[ \t]*:?[ \t]*$)',
-    re.IGNORECASE | re.MULTILINE,
-)
-_MANUAL_STOP_RE = re.compile(
-    r'^[ \t]*\\(?:chapter|section|subsection|subsubsection|appendix)\b|\\end[ \t]*\{document\}',
-    re.MULTILINE,
-)
-_STRUCTURED_REF_RE = re.compile(
-    r'\\(?:bibitem|harvarditem|reference|refitem|bib|bibliography|addbibresource|printbibliography)\b'
-    r'|^[ \t]*@[a-z][\w-]*[ \t]*[{(]',
-    re.IGNORECASE | re.MULTILINE,
-)
-_MANUAL_LABEL_RE = re.compile(
-    r'^[ \t]*(?:\\item\b|(?:\[\s*\d+\s*\]|\(\s*\d+\s*\)|\d+[.)])(?=[ \t]+))',
-    re.MULTILINE,
-)
-_REF_IDENTIFIER_RE = re.compile(
-    r'\b10\.\d{4,9}/[^\s{}]+|\barxiv(?:\s*:[ \t]*|\.org/(?:abs|pdf)/)\d{4}\.\d{4,5}\b',
-    re.IGNORECASE,
-)
-_AUTHOR_START_RE = re.compile(
-    r'^[ \t]*(?:(?:[A-Z]\.[ \t]*)+[^\W\d_][\w’\x27.-]+'
-    r'|[A-Z][\w’\x27.-]+(?:[ \t]+[A-Z][\w’\x27.-]+){0,2}'
-    r'(?:[ \t]*,[ \t]*[A-Z]|[ \t]+(?:et al\.[ \t]*)?\((?:19|20)\d{2}))',
-)
-_REF_YEAR_RE = re.compile(r'\b(?:19|20)\d{2}[a-z]?\b')
-
-
 # [THÊM] Xác định key thực sự được trích dẫn để audit thư viện .bib lớn.
 _CITATION_KEYS_RE = re.compile(
     r'\\(?:cite[a-zA-Z]*|nocite|autocite|parencite|textcite|footcite)\b'
@@ -390,35 +368,6 @@ def _citation_keys_in_text(text: str) -> set[str]:
     }
 
 
-def _manual_reference_evidence(text: str) -> dict:
-    """Return review evidence for a likely hand-written bibliography block."""
-    for heading in _MANUAL_HEADING_RE.finditer(text):
-        boundary = _MANUAL_STOP_RE.search(text, heading.end())
-        block = text[heading.end():boundary.start() if boundary else len(text)]
-        if _STRUCTURED_REF_RE.search(block):
-            continue
-        label_count = sum(1 for _ in _MANUAL_LABEL_RE.finditer(block))
-        identifier_count = sum(1 for _ in _REF_IDENTIFIER_RE.finditer(block))
-        # [THÊM] Nhận cả mục xuống dòng giữa tên tác giả và năm.
-        lines = block.splitlines()
-        author_year_lines = sum(
-            bool(_AUTHOR_START_RE.match(line) and any(
-                _REF_YEAR_RE.search(part) for part in lines[index:index + 2]
-            ))
-            for index, line in enumerate(lines)
-        )
-        if label_count or identifier_count or author_year_lines:
-            return {
-                'heading': heading.group('wrapped') or heading.group('plain'),
-                'heading_line': text.count('\n', 0, heading.start()) + 1,
-                'label_count': label_count,
-                'identifier_count': identifier_count,
-                'author_year_lines': author_year_lines,
-                'preview': ' '.join(block.lstrip()[:330].split()),
-            }
-    return {}
-
-
 def inspect_merged_source(tex_path: Path) -> dict:
     result = _source_result('parsed_structure/merged.tex', [tex_path] if tex_path.is_file() else [])
     if not tex_path.is_file():
@@ -428,7 +377,7 @@ def inspect_merged_source(tex_path: Path) -> dict:
         cited_keys = _citation_keys_in_text(text)
         signals = {
             'has_reference_heading': bool(REF_HEADING_RE.search(text)),
-            'manual_reference_evidence': _manual_reference_evidence(text),  # [THÊM]
+            'manual_reference_evidence': manual_reference_evidence(text),  # [THÊM]
             # [THÊM] nocite{*} chọn toàn bộ thư viện; giữ nguyên phạm vi đó.
             'citation_keys': cited_keys if cited_keys and '*' not in cited_keys else None,
             'nocite_all': '*' in cited_keys,
@@ -774,7 +723,7 @@ def run_corpus(root: Path, papers_dir: Path | None,
         normalized_by_version: dict[str, list[dict]] = {}
         for version in sorted(versions):
             stats['versions'] += 1
-            tex = inspect_merged_source(paper_path / version / 'merged.tex')
+            tex = inspect_merged_source(merged_tex_path(paper_path / version))
             # [SỬA] Chỉ parse mục .bib được trích dẫn khi có tập key tường minh.
             citation_keys = tex['signals'].get('citation_keys')
             papers = inspect_papers_source(
@@ -1090,8 +1039,12 @@ def audit_exported_references(
     if not output_dir.is_dir():
         raise FileNotFoundError(f'Reference output directory not found: {output_dir}')
     report_dir = report_dir.resolve()
-    folders = sorted(folder for folder in output_dir.iterdir() if folder.is_dir()
-                     and (not report_dir.is_relative_to(folder) or _paper_key(folder.name) is not None))
+    # [SỬA] Đếm paper thật trong hai nhóm hoặc output cũ.
+    folders = sorted(
+        (folder for folder in iter_paper_output_dirs(output_dir)
+         if not report_dir.is_relative_to(folder) or _paper_key(folder.name) is not None),
+        key=lambda path: path.name,
+    )
     if only_paper:
         normalized_id = _paper_key(only_paper)
         folders = [folder for folder in folders if folder.name == only_paper
@@ -1180,7 +1133,7 @@ def main():
             ap.error(str(exc))
         return
     if args.papers_dir and (find_papers_bib_files is None or parse_papers_bib_file is None):
-        ap.error('Thieu papers_bib_loader.py trong cung folder reference_pipeline/')
+        ap.error('Thieu papers_bib_loader.py trong folder reference_pipeline/extraction/')
     issues: list[dict] = []
     if args.root and args.papers_dir is None:
         print('[WARN] Source coverage is incomplete. Supply --papers-dir for both .bib and .bbl.')

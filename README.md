@@ -1,6 +1,6 @@
 # Project_IntroData
 How to run the reference extraction and deduplication pipeline on the provided sample data.
-`python .\reference_pipeline\main.py`
+`python .\src\reference_pipeline\main.py`
 <div align="center">
 
   <!-- BADGES (CĂN GIỮA & PHÓNG TO) -->

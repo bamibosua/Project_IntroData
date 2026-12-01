@@ -5,7 +5,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from papers_bib_loader import ENTRY_START_RE as RAW_BIB_ENTRY_RE, parse_papers_bib_file
+# [SỬA] Import theo cấu trúc package mới của pipeline.
+from .papers_bib_loader import ENTRY_START_RE as RAW_BIB_ENTRY_RE, parse_papers_bib_file
 
 # 1. Regex cho \bibitem, \reference{key}, \refitem{key}
 EXPLICIT_KEY_RE = re.compile(
@@ -508,6 +509,14 @@ def extract_bibitems(tex_path: str | Path) -> list[dict[str, Any]]:
     aas_refs = _extract_aas_references(text, str(tex_path))
     if aas_refs:
         return aas_refs
+
+    # [THÊM] Bắt CSL, bibentry và danh mục viết tay trước fallback văn bản cũ.
+    # Import tại đây vì extractor mới dùng chung hàm đọc ngoặc LaTeX.
+    from .manual_reference_extractor import extract_manual_references
+
+    manual_refs = extract_manual_references(text, str(tex_path))
+    if manual_refs:
+        return manual_refs
 
     # 6. Free-form text under Reference headings
     sec_refs = _extract_section_references(text, str(tex_path))
