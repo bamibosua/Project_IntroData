@@ -25,7 +25,7 @@ Usage: python run_m2.py [--workers 2] [--limit N] [--paper-id ID] [--restart] [-
 from __future__ import annotations
 
 import argparse
-from collections import deque
+from collections import Counter, deque
 import contextlib
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import io
@@ -34,6 +34,7 @@ import logging
 import multiprocessing
 import os
 from pathlib import Path
+import queue
 import shutil
 import sys
 import threading
@@ -59,6 +60,9 @@ SPOOL = DEDUP / "_spool"
 WORK = DATA / "_m2_work"
 LOGS = DATA / "m2_logs"  # <stage>_errors.jsonl, one file per stage
 PROGRESS_EVERY = 50
+PROGRESS_INTERVAL_SEC = 15.0
+HEARTBEAT_INTERVAL_SEC = 30.0
+MAX_CONSOLE_ERRORS_PER_CODE = 5
 TABLES = ("elements", "hierarchy", "coverage", "bibtex")
 
 
@@ -96,6 +100,26 @@ def _quiet(function, *args, **kwargs):
 # ------------------------------------------------------------------------------------------ worker
 
 
+def _format_dedup_issue(item: dict) -> str:
+    """Format a dedup_issues item as a concise single-line English message."""
+    code = str(item.get("code") or "DEDUP_ISSUE")
+    if code in ("CITE_KEY_CONFLICT_IN_VERSION", "CITE_KEY_CONFLICT_ACROSS_VERSIONS"):
+        return f"key={item.get('key')} ({len(item.get('targets') or [])} targets)"
+    if code == "MERGED_METADATA_CONFLICT":
+        return f"key={item.get('key')} field={item.get('field')} (matched_on={item.get('matched_on')})"
+    if code == "BIBTEX_KEY_CASE_COLLISION":
+        return f"{len(item.get('targets') or [])} keys differing only by case"
+    if code == "IDENTIFIER_REPEATED_AFTER_DEDUP":
+        return f"{item.get('field')}={item.get('value')} ({len(item.get('targets') or [])} targets)"
+    parts = [
+        f"{k}={v}"
+        for k, v in item.items()
+        if k not in ("level", "code") and isinstance(v, (str, int, float))
+    ]
+    text = ", ".join(parts) if parts else "see m2_logs for details"
+    return text if len(text) <= 120 else text[:117] + "..."
+
+
 def process_publication(pid: str, papers: str, directories: dict, compact: bool = True) -> dict:
     """Worker: all four stages for one publication. Returns small picklable results."""
     from parsing.runner import run as parse_run
@@ -109,18 +133,21 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
     outcome = {"publication": pid, "status": "ok", "versions": 0, "parse": {}, "cleanup": {},
                "references": {}, "result": None, "cite_map": {}, "bibtex": "", "error": None, "issues": []}
     stage = "PARSE"
-    finished_stages: set[str] = set()
+    nodes_pair = (0, 0)
 
-    def issue(stage_name, version, level, message):
-        item = {"stage": stage_name, "publication": pid, "version": version,
-                "level": level, "message": message}
+    def issue(stage_name, version, level, code, message, details=None):
+        item = {
+            "stage": stage_name,
+            "publication": pid,
+            "version": version,
+            "level": level,
+            "code": code,
+            "message": message,
+        }
+        if details is not None:
+            item["details"] = details
         outcome["issues"].append(item)
         _emit("issue", item)  # shown immediately, not when the whole publication ends
-
-    def stage_done(stage_name, nodes=None):
-        if stage_name not in finished_stages:
-            finished_stages.add(stage_name)
-            _emit("done", stage_name, pid, nodes)
 
     work = Path(directories["work"]) / f"{pid}_{os.getpid()}"
     parsed, cleaned, ref_work = work / "parsed", work / "cleaned", work / "references"
@@ -130,10 +157,10 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
 
         # 1. Multi-file gathering + hierarchy outline (parsing).
         stage = "PARSE"
+        _emit("stage", stage, pid)
         t = time.perf_counter()
         _quiet(parse_run, Path(papers), parsed, paper_id=pid, force=True)
         stages["parse"] = time.perf_counter() - t
-        stage_done("PARSE")
         try:
             summary = json.loads((parsed / "summary.json").read_text(encoding="utf-8"))
             outcome["parse"] = summary.get("status_counts", {})
@@ -146,17 +173,20 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
             try:
                 record = json.loads((version_dir / "outline.json").read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
-                issue("PARSE", _version_number(version_dir), "error", f"outline.json unreadable: {exc}")
+                issue("PARSE", _version_number(version_dir), "error", "OUTLINE_UNREADABLE",
+                      f"outline.json unreadable: {exc}")
                 continue
             if record.get("status") in ("partial", "failed"):
                 codes = sorted({d.get("code", "?") for d in record.get("diagnostics", [])
                                 if d.get("affects_completeness")}) or ["no completeness diagnostics"]
                 issue("PARSE", _version_number(version_dir),
                       "error" if record["status"] == "failed" else "warning",
-                      record["status"] + ": " + ", ".join(codes))
+                      f"PARSE_{record['status'].upper()}",
+                      record["status"] + " (" + ", ".join(codes) + ")")
 
         # 2. Cleanup / normalization into leaf nodes.
         stage = "CLEANUP"
+        _emit("stage", stage, pid)
         t = time.perf_counter()
         pairs = cleanup_leaves.discover(parsed, allow_empty=True)
         if pairs:
@@ -166,12 +196,12 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
             for record in result.get("failed_records", []):
                 if record.get("input_status") == "failed":
                     continue  # already reported by the PARSE stage
-                issue("CLEANUP", record.get("version"), "error", str(record.get("reason")))
+                issue("CLEANUP", record.get("version"), "error", "CLEANUP_FAILED", str(record.get("reason")))
         stages["cleanup"] = time.perf_counter() - t
-        stage_done("CLEANUP")
 
         # 3. Reference extraction + cross-version reference deduplication (reference_pipeline).
         stage = "DEDUP_REF"
+        _emit("stage", stage, pid)
         t = time.perf_counter()
         cite_map: dict[str, str] = {}
         if pub_parsed.is_dir():
@@ -189,19 +219,29 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
                     number = None
                 if code in ("REFERENCE_PARSE_FAILED", "REFERENCE_SOURCE_READ_ERROR"):
                     checks = ", ".join(f"{k}={v}" for k, v in info.get("source_checks", {}).items())
-                    issue("DEDUP_REF", number, "error", f"{code}: {checks}")
+                    issue("DEDUP_REF", number, "error", code, checks)
                 for message in info.get("errors", []):
-                    issue("DEDUP_REF", number, "warning", str(message))
+                    issue("DEDUP_REF", number, "warning", "REF_SOURCE_WARNING", str(message))
+            conflict_keys: set[str] = set()
             for item in paper.get("dedup_issues", []):
+                item_code = str(item.get("code") or "DEDUP_ISSUE")
+                if item_code in ("CITE_KEY_CONFLICT_IN_VERSION", "CITE_KEY_CONFLICT_ACROSS_VERSIONS") and item.get("key"):
+                    conflict_keys.add(str(item["key"]))
                 level = "error" if str(item.get("level", "")).lower() in ("error", "critical") else "warning"
                 details = {k: v for k, v in item.items() if k not in ("level", "code")}
-                issue("DEDUP_REF", None, level, f"{item.get('code')}: {json.dumps(details, ensure_ascii=False)}")
-            if paper.get("ambiguous_citation_keys"):
-                issue("DEDUP_REF", None, "warning", "citation keys reused for different references across "
-                      "versions, not renamed: " + "; ".join(
-                          k + " -> " + "/".join(v) for k, v in paper["ambiguous_citation_keys"].items()))
-            if paper.get("raw_references"):
-                outcome["references"] = {"raw": paper["raw_references"], "unique": paper.get("unique_references", 0)}
+                issue("DEDUP_REF", None, level, item_code, _format_dedup_issue(item), details=details)
+            ambiguous = paper.get("ambiguous_citation_keys") or {}
+            extra_ambiguous = {k: v for k, v in ambiguous.items() if k not in conflict_keys}
+            if extra_ambiguous:
+                issue("DEDUP_REF", None, "warning", "AMBIGUOUS_CITATION_KEYS",
+                      f"{len(extra_ambiguous)} key(s) reused across versions",
+                      details=extra_ambiguous)
+            outcome["references"] = {
+                "raw": paper.get("raw_references", 0),
+                "unique": paper.get("unique_references", 0),
+                "bib_entries_seen": paper.get("bib_entries_seen", 0),
+                "bib_entries_skipped_uncited": paper.get("bib_entries_skipped_uncited", 0),
+            }
             jsonl = ref_work / "bibtex.jsonl"
             if jsonl.is_file():
                 outcome["bibtex"] = jsonl.read_text(encoding="utf-8")
@@ -221,10 +261,10 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
                 _publish(folder, references_root / folder.relative_to(ref_work))
         outcome["cite_map"] = cite_map
         stages["dedup_ref"] = time.perf_counter() - t
-        stage_done("DEDUP_REF")
 
         # 4. Full-text deduplication across the versions of this publication.
         stage = "DEDUP_FULLTEXT"
+        _emit("stage", stage, pid)
         t = time.perf_counter()
         docs = []
         for node_file in sorted((cleaned / pid).glob("v*/cleaned_nodes.json"),
@@ -232,19 +272,19 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
             doc = json.loads(node_file.read_text(encoding="utf-8"))
             doc["version"] = _version_number(node_file.parent)
             docs.append(doc)
-        nodes_pair = (0, 0)
         if docs:
             outcome["result"] = deduplicate_publication(
                 pid, docs, cite_key_map=cite_map or None, compact_containers=compact)
             stats = outcome["result"]["stats"]
             nodes_pair = (stats["nodes_before"], stats["nodes_after"])
-            for field, text in (("orphan_edges", "edges skipped (parent missing)"),
-                                ("leaf_mismatch_versions", "versions whose leaf count differs from cleanup"),
-                                ("duplicate_versions", "duplicate version documents skipped")):
+            for field, code, text in (
+                ("orphan_edges", "ORPHAN_EDGES", "edges skipped (parent missing)"),
+                ("leaf_mismatch_versions", "LEAF_MISMATCH", "versions whose leaf count differs from cleanup"),
+                ("duplicate_versions", "DUPLICATE_VERSIONS", "duplicate version documents skipped"),
+            ):
                 if stats.get(field):
-                    issue("DEDUP_FULLTEXT", None, "warning", f"{stats[field]} {text}")
+                    issue("DEDUP_FULLTEXT", None, "warning", code, f"{stats[field]} {text}")
         stages["dedup_fulltext"] = time.perf_counter() - t
-        stage_done("DEDUP_FULLTEXT", nodes_pair)
 
         # Publish per-publication artifacts only after every stage succeeded.
         if pub_parsed.exists():
@@ -256,11 +296,18 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
     except Exception as exc:  # one broken publication must not stop the corpus
         outcome["status"] = "failed"
         outcome["error"] = f"{type(exc).__name__}: {exc}"
-        issue(stage, None, "error", "stage aborted: " + outcome["error"])
+        issue(stage, None, "error", "STAGE_ABORTED", outcome["error"])
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        for name in STAGE_NAMES:  # an aborted publication still counts as handled by every stage
-            stage_done(name)
+        refs_meta = outcome["references"]
+        _emit("pub_done", pid, {
+            "status": outcome["status"],
+            "refs_raw": refs_meta.get("raw", 0),
+            "refs_unique": refs_meta.get("unique", 0),
+            "bib_skipped": refs_meta.get("bib_entries_skipped_uncited", 0),
+            "nodes_before": nodes_pair[0],
+            "nodes_after": nodes_pair[1],
+        })
     outcome["stages"] = stages
     outcome["elapsed"] = time.perf_counter() - started
     return outcome
@@ -269,39 +316,101 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
 # ------------------------------------------------------------------------------- progress (parent)
 
 
-def _watch(events, total, started, issue_counts, issue_publications, issue_files) -> None:
-    """Parent thread: every stage counts the publications it has finished on its own, reports every
-    PROGRESS_EVERY of them, and prints errors/warnings of that stage the moment they happen."""
-    finished = dict.fromkeys(STAGE_NAMES, 0)
-    dedup_nodes = [0, 0]  # [before, after] cumulative for DEDUP_FULLTEXT
+def _watch(
+    events,
+    total,
+    started,
+    issue_counts,
+    issue_code_counts,
+    issue_publications,
+    issue_files,
+) -> None:
+    """Parent thread: write full JSONL issue logs, print concise errors, and emit unified progress/heartbeat."""
+    done = 0
+    pub_counts = {"ok": 0, "empty": 0, "failed": 0}
+    refs_raw = refs_unique = bib_skipped = 0
+    nodes_before = nodes_after = 0
+    active: dict[str, tuple[str, float]] = {}
+    console_error_counts: Counter[tuple[str, str]] = Counter()
+    last_report_time = started
+    last_reported_done = 0
+
+    def emit_progress(now: float) -> None:
+        nonlocal last_report_time, last_reported_done
+        elapsed = now - started
+        rate = done / elapsed if elapsed else 0.0
+        eta = (total - done) / rate if rate else 0.0
+        pct = (100.0 * done / total) if total else 100.0
+        total_errs = sum(c["error"] for c in issue_counts.values())
+        total_warns = sum(c["warning"] for c in issue_counts.values())
+        logger.info(
+            "[M2] %d/%d pubs (%.1f%%) | ok=%d empty=%d fail=%d | "
+            "refs %s->%s (skipped %s uncited) | nodes %s->%s | err=%d warn=%d | %.1f pub/s, ETA %.0fs",
+            done, total, pct, pub_counts["ok"], pub_counts["empty"], pub_counts["failed"],
+            f"{refs_raw:,}", f"{refs_unique:,}", f"{bib_skipped:,}",
+            f"{nodes_before:,}", f"{nodes_after:,}", total_errs, total_warns, rate, eta,
+        )
+        last_report_time = now
+        last_reported_done = done
+
     while True:
-        event = events.get()
+        try:
+            event = events.get(timeout=5.0)
+        except queue.Empty:
+            now = time.perf_counter()
+            if active and (now - last_report_time) >= HEARTBEAT_INTERVAL_SEC:
+                sample = sorted(active.items(), key=lambda kv: kv[1][1])[:4]
+                parts = [f"{pid} [{stg} {now - ts:.0f}s]" for pid, (stg, ts) in sample]
+                suffix = f" (+{len(active) - 4} more)" if len(active) > 4 else ""
+                logger.info("[M2] Active (%d/%d done): %s%s", done, total, ", ".join(parts), suffix)
+                last_report_time = now
+            continue
+
         if event is None:
             return
-        if event[0] == "issue":
+
+        kind = event[0]
+        if kind == "issue":
             item = event[1]
-            issue_counts[item["stage"]][item["level"]] += 1
-            issue_publications[item["stage"]].add(item["publication"])
-            issue_files[item["stage"]].write(json.dumps(item, ensure_ascii=False) + "\n")
-            issue_files[item["stage"]].flush()
-            where = item["publication"] + (f" v{item['version']}" if item["version"] else "")
-            (logger.error if item["level"] == "error" else logger.warning)(
-                "[%s] %s %s: %s", item["stage"], item["level"].upper(), where, item["message"])
-            continue
-        name = event[1]
-        nodes = event[3] if len(event) > 3 else None
-        if name == "DEDUP_FULLTEXT" and nodes is not None:
-            dedup_nodes[0] += nodes[0]
-            dedup_nodes[1] += nodes[1]
-        finished[name] += 1
-        count = finished[name]
-        if count % PROGRESS_EVERY == 0 or count == total:
-            elapsed = time.perf_counter() - started
-            rate = count / elapsed if elapsed else 0.0
-            extra = f" | {dedup_nodes[0]:,} -> {dedup_nodes[1]:,} nodes" if name == "DEDUP_FULLTEXT" else ""
-            logger.info("[%s] %d/%d publications%s | %d errors, %d warnings | %.1f pub/s, ETA %.0fs",
-                        name, count, total, extra, issue_counts[name]["error"], issue_counts[name]["warning"],
-                        rate, (total - count) / rate if rate else 0.0)
+            stage_name = item["stage"]
+            level = item["level"]
+            code = str(item.get("code") or "ISSUE")
+            issue_counts[stage_name][level] += 1
+            issue_code_counts[stage_name][code] += 1
+            issue_publications[stage_name].add(item["publication"])
+            issue_files[stage_name].write(json.dumps(item, ensure_ascii=False) + "\n")
+            issue_files[stage_name].flush()
+            if level == "error":
+                key = (stage_name, code)
+                console_error_counts[key] += 1
+                seen_err = console_error_counts[key]
+                where = item["publication"] + (f" v{item['version']}" if item["version"] else "")
+                if seen_err <= MAX_CONSOLE_ERRORS_PER_CODE:
+                    logger.error("[%s] ERROR %s: %s - %s", stage_name, where, code, item["message"])
+                elif seen_err == MAX_CONSOLE_ERRORS_PER_CODE + 1:
+                    logger.error("[%s] Further %s errors suppressed on console (see %s).",
+                                 stage_name, code, issue_files[stage_name].name)
+        elif kind == "stage":
+            _, stage_name, pid = event
+            active[pid] = (stage_name, time.perf_counter())
+        elif kind == "pub_done":
+            _, pid, stats = event
+            active.pop(pid, None)
+            done += 1
+            status = stats.get("status", "ok")
+            pub_counts[status] = pub_counts.get(status, 0) + 1
+            refs_raw += stats.get("refs_raw", 0)
+            refs_unique += stats.get("refs_unique", 0)
+            bib_skipped += stats.get("bib_skipped", 0)
+            nodes_before += stats.get("nodes_before", 0)
+            nodes_after += stats.get("nodes_after", 0)
+            now = time.perf_counter()
+            if (
+                done % PROGRESS_EVERY == 0
+                or done == total
+                or ((now - last_report_time) >= PROGRESS_INTERVAL_SEC and done > last_reported_done)
+            ):
+                emit_progress(now)
 
 
 # --------------------------------------------------------------------- spool: checkpoint + ordering
@@ -468,18 +577,19 @@ def main(argv=None) -> int:
     measurement.start()
     counts, failures = {"ok": 0, "empty": 0, "failed": 0}, []
     issue_counts = {name: {"warning": 0, "error": 0} for name in STAGE_NAMES}
+    issue_code_counts: dict[str, Counter[str]] = {name: Counter() for name in STAGE_NAMES}
     issue_publications = {name: set() for name in STAGE_NAMES}
-    issue_files = {name: (LOGS / f"{name.lower()}_errors.jsonl").open("w", encoding="utf-8")
+    log_mode = "w" if args.restart else "a"
+    issue_files = {name: (LOGS / f"{name.lower()}_errors.jsonl").open(log_mode, encoding="utf-8")
                    for name in STAGE_NAMES}
     started = time.perf_counter()
-    logger.info("[M2] Starting parse, cleanup, dedup_ref and dedup_fulltext: %d publications to process "
-                "(%d already done), %d workers.", len(todo), resumed, workers)
+    logger.info("[M2] Starting pipeline (workers=%d, todo=%d, resumed=%d).", workers, len(todo), resumed)
     code = 0
     completed = False
     events = multiprocessing.Queue()
     watcher = threading.Thread(
         target=_watch, name="m2-progress", daemon=True,
-        args=(events, len(todo), started, issue_counts, issue_publications, issue_files))
+        args=(events, len(todo), started, issue_counts, issue_code_counts, issue_publications, issue_files))
     watcher.start()
 
     def record(outcome: dict) -> None:
@@ -492,7 +602,7 @@ def main(argv=None) -> int:
         result = outcome["result"]
         chunks = {"bibtex": outcome["bibtex"].encode("utf-8")}
         meta = {"status": outcome["status"], "versions": outcome["versions"],
-                "cite_renames": len(outcome["cite_map"]), "stats": None}
+                "cite_renames": len(outcome["cite_map"]), "references": outcome["references"], "stats": None}
         if result is not None:
             chunks["elements"] = _rows(result["elements"])
             chunks["hierarchy"] = _rows(result["hierarchy"])
@@ -533,10 +643,16 @@ def main(argv=None) -> int:
 
         everyone, multi = _Totals(), _Totals()
         versions = ok_versions = empty_versions = 0
+        refs_raw_total = refs_unique_total = bib_seen_total = bib_skipped_total = 0
         status_counts = {"ok": 0, "empty": 0, "failed": counts["failed"]}
         for key in keys:
             meta = spool.index[key]
             status_counts[meta["status"]] += 1
+            ref_meta = meta.get("references") or {}
+            refs_raw_total += ref_meta.get("raw", 0)
+            refs_unique_total += ref_meta.get("unique", 0)
+            bib_seen_total += ref_meta.get("bib_entries_seen", 0)
+            bib_skipped_total += ref_meta.get("bib_entries_skipped_uncited", 0)
             if meta.get("stats"):
                 everyone.add(meta["stats"])
                 if meta["ok_versions"] >= 2:
@@ -544,6 +660,7 @@ def main(argv=None) -> int:
                 versions += meta["version_count"]
                 ok_versions += meta["ok_versions"]
                 empty_versions += meta["empty_versions"]
+        all_report = everyone.report()
         summary = {
             "stage": "m2_parallel_pipeline",
             "workers": workers,
@@ -553,19 +670,44 @@ def main(argv=None) -> int:
             "failures": failures,
             "coverage": {"versions": versions, "versions_with_elements": ok_versions,
                          "empty_versions": empty_versions},
-            "all_publications": everyone.report(),
+            "references": {
+                "raw": refs_raw_total,
+                "unique": refs_unique_total,
+                "bib_entries_seen": bib_seen_total,
+                "bib_entries_skipped_uncited": bib_skipped_total,
+            },
+            "all_publications": all_report,
             "multi_version_publications": multi.report(),
-            "issues_by_stage": {name: {**issue_counts[name], "publications": len(issue_publications[name])}
-                                for name in STAGE_NAMES},
+            "issues_by_stage": {
+                name: {
+                    **issue_counts[name],
+                    "publications": len(issue_publications[name]),
+                    "top_codes": dict(issue_code_counts[name].most_common(5)),
+                }
+                for name in STAGE_NAMES
+            },
         }
         _write_json_atomic(out_dir / "dedup_summary.json", summary)
         code = 1 if counts["failed"] else 0
         completed = True
-        logger.info("[M2] Issues by stage (details in %s):", LOGS)
+        elapsed = time.perf_counter() - started
+        ref_pct = ((refs_raw_total - refs_unique_total) / refs_raw_total * 100.0) if refs_raw_total else 0.0
+        logger.info("[M2] Completed in %.1fs (workers=%d, resumed=%d)", elapsed, workers, resumed)
+        logger.info("[M2] Publications : %d total | %d ok | %d empty | %d failed",
+                    len(names), status_counts["ok"], status_counts["empty"], status_counts["failed"])
+        logger.info("[M2] References   : %s raw -> %s unique (-%.1f%%) | uncited .bib skipped: %s",
+                    f"{refs_raw_total:,}", f"{refs_unique_total:,}", ref_pct, f"{bib_skipped_total:,}")
+        logger.info("[M2] Fulltext     : %s -> %s nodes (-%.1f%%)",
+                    f"{all_report['nodes_before']:,}", f"{all_report['nodes_after']:,}",
+                    all_report["node_reduction_pct"])
+        logger.info("[M2] Issues by stage (details: %s):", LOGS)
         for name in STAGE_NAMES:
-            logger.info("[%s] %d errors, %d warnings in %d publications.", name,
-                        issue_counts[name]["error"], issue_counts[name]["warning"],
-                        len(issue_publications[name]))
+            top = ", ".join(f"{c}={n}" for c, n in issue_code_counts[name].most_common(3))
+            extra = f" | top: {top}" if top else ""
+            logger.info("  %-15s: %3d errors, %3d warnings (%d pubs)%s",
+                        name, issue_counts[name]["error"], issue_counts[name]["warning"],
+                        len(issue_publications[name]), extra)
+        logger.info("[M2] Saved: elements.jsonl, hierarchy.jsonl, coverage.jsonl, bibtex.jsonl, dedup_summary.json")
     except KeyboardInterrupt:
         logger.info("[M2] Interrupted: run the same command again to resume.")
         code = 130

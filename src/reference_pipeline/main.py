@@ -40,8 +40,14 @@ if not __package__:
 
 
 # [MOI] Tìm và đọc .bib gốc trong papers/ theo đúng arxiv_id và version.
+from .extraction.citation_extractor import collect_version_citation_keys
 from .extraction.papers_bib_loader import (
-    find_papers_bib_files, find_papers_bbl_files, parse_papers_bib_file,
+    NOCITE_ALL_MAX_BYTES,
+    NOCITE_ALL_MAX_ENTRIES,
+    count_bib_entries_up_to,
+    find_papers_bib_files,
+    find_papers_bbl_files,
+    parse_papers_bib_file,
 )
 from .extraction.reference_extractor import extract_bibitems
 from .processing.reference_parser import parse_reference
@@ -193,6 +199,7 @@ def process_dataset(
     max_papers: int | None = None,
     *,
     statistics_path: Path | None = None,
+    verbose: bool = False,
 ) -> dict[str, int]:
     root_dir = Path(root_dir).resolve()
     output_dir = Path(output_dir).resolve()
@@ -236,7 +243,7 @@ def process_dataset(
             temporary_path = Path(jsonl.name)
             summary = _process_paper_dirs(
                 paper_dirs, output_dir, jsonl, root_dir=root_dir, papers_dir=papers_dir,
-                max_papers=max_papers, statistics_path=statistics_path,
+                max_papers=max_papers, statistics_path=statistics_path, verbose=verbose,
             )
         temporary_path.replace(jsonl_path)
     finally:
@@ -255,6 +262,7 @@ def _process_paper_dirs(
     papers_dir: Path | None,
     max_papers: int | None,
     statistics_path: Path | None,
+    verbose: bool = False,
 ) -> dict[str, int]:
     # [MOI - JSON] Bộ đếm tổng hợp cho trường "summary" trong báo cáo.
     count_with_refs = 0  # Số bài có ít nhất 1 reference SAU dedup.
@@ -267,18 +275,23 @@ def _process_paper_dirs(
     report_papers: dict[str, dict] = {}  # Thống kê chi tiết theo arxiv_id.
     total_raw_references = 0  # Tổng ref trước dedup trên mọi bài/phiên bản.
     total_unique_references = 0  # Tổng ref SAU dedup của mọi bài.
+    total_bib_entries_seen = 0
+    total_bib_entries_skipped_uncited = 0
     # [THÊM] Thống kê lỗi/cảnh báo dedup.
     dedup_issue_counts: Counter[str] = Counter()
     papers_with_dedup_issues = 0
     # [THÊM] Đếm các phiên bản không trích xuất được ref theo nguyên nhân.
     reference_issue_counts: Counter[str] = Counter()
     bbl_issue_counts: Counter[str] = Counter()  # [THÊM] Đếm lỗi chuyển đổi .bbl.
+    papers_total = len(paper_dirs)
 
-    for paper_dir in paper_dirs:
+    for paper_index, paper_dir in enumerate(paper_dirs, start=1):
         paper = paper_dir.name
         version_references: dict[str, list[dict]] = {}
         # [MOI - JSON] Mỗi version lưu số refs, nguồn và lỗi (nếu có).
         version_report: dict[str, dict] = {}
+        paper_bib_seen = 0
+        paper_bib_skipped = 0
 
         for version_dir in sorted(p for p in paper_dir.iterdir() if p.is_dir()):
             version = version_dir.name
@@ -329,25 +342,71 @@ def _process_paper_dirs(
                     source_checks["parsed_structure"] = "read_error"
                     errors.append(f"{tex_path}: {type(exc).__name__}: {exc}")
 
-            # 2) Existing original .bib extractor, now explicitly under papers/.
+            bib_stats = {"entries_seen": 0, "entries_kept": 0, "entries_skipped_uncited": 0}
+            bib_filter_mode = None
+
+            # 2) Existing original .bib extractor, filtered by \cite keys from TeX.
             if not normalized and papers_dir is not None:
                 try:
                     bib_paths = find_papers_bib_files(papers_dir, paper, version)
-                    raw, read_errors = _read_reference_files(bib_paths, parse_papers_bib_file)
-                    errors.extend(read_errors)
-                    normalized = try_normalize(raw, "papers/.bib")
-                    source_checks["papers_bib"] = (
-                        "references_found" if normalized else
-                        "read_error" if read_errors else
-                        "parse_failed" if raw else
-                        "no_references" if bib_paths else "no_bib_files"
-                    )
-                    if normalized:
-                        source = "papers/.bib"
-                        versions_from_papers += 1
+                    if not bib_paths:
+                        source_checks["papers_bib"] = "no_bib_files"
+                    else:
+                        cited_keys, nocite_all, _used_fallback = collect_version_citation_keys(
+                            version_dir, papers_dir, paper, version,
+                        )
+                        active_keys: set[str] | None
+                        if nocite_all:
+                            total_bytes = sum(p.stat().st_size for p in bib_paths if p.is_file())
+                            if (
+                                total_bytes <= NOCITE_ALL_MAX_BYTES
+                                and count_bib_entries_up_to(bib_paths, NOCITE_ALL_MAX_ENTRIES) <= NOCITE_ALL_MAX_ENTRIES
+                            ):
+                                active_keys = None
+                                bib_filter_mode = "nocite_all"
+                            else:
+                                active_keys = cited_keys
+                                bib_filter_mode = "nocite_all_skipped_large_bib"
+                                errors.append(
+                                    f"NOCITE_ALL_SKIPPED_LARGE_BIB: {total_bytes} bytes exceeds safety limit; "
+                                    f"kept explicit cite keys ({len(cited_keys)})"
+                                )
+                        else:
+                            active_keys = cited_keys
+                            bib_filter_mode = "cited_only"
+
+                        if active_keys is not None and not active_keys:
+                            raw = []
+                            read_errors = []
+                            source_checks["papers_bib"] = "no_cited_keys_in_tex"
+                        else:
+                            raw, read_errors = _read_reference_files(
+                                bib_paths,
+                                lambda p: parse_papers_bib_file(p, citation_keys=active_keys, stats=bib_stats),
+                            )
+                            errors.extend(read_errors)
+                            normalized = try_normalize(raw, "papers/.bib")
+                            if normalized:
+                                source_checks["papers_bib"] = "references_found"
+                            elif read_errors:
+                                source_checks["papers_bib"] = "read_error"
+                            elif raw:
+                                source_checks["papers_bib"] = "parse_failed"
+                            elif active_keys is not None and bib_stats["entries_seen"] > 0:
+                                source_checks["papers_bib"] = "cited_keys_not_found"
+                            else:
+                                source_checks["papers_bib"] = "no_references"
+                            if normalized:
+                                source = "papers/.bib"
+                                versions_from_papers += 1
                 except Exception as exc:
                     source_checks["papers_bib"] = "read_error"
                     errors.append(f"papers/.bib: {type(exc).__name__}: {exc}")
+
+            paper_bib_seen += bib_stats["entries_seen"]
+            paper_bib_skipped += bib_stats["entries_skipped_uncited"]
+            total_bib_entries_seen += bib_stats["entries_seen"]
+            total_bib_entries_skipped_uncited += bib_stats["entries_skipped_uncited"]
 
             # 3) [NEW] FALLBACK: .bbl files in papers/ for this paper/version.
             # NEVER reads an old bbl/ directory. Same extract_bibitems/parse pipeline.
@@ -392,19 +451,19 @@ def _process_paper_dirs(
                 "source": source,  # merged.tex / papers/.bib / papers/.bbl / none.
                 "has_merged_tex": has_merged_tex,
                 "source_checks": source_checks,  # [THÊM] Kết quả riêng của từng nguồn.
+                "bib_filter_mode": bib_filter_mode,
+                "bib_entries_seen": bib_stats["entries_seen"],
+                "bib_entries_skipped_uncited": bib_stats["entries_skipped_uncited"],
                 "errors": errors,  # Danh sách thông báo lỗi (có thể rỗng).
             }
-            # [THÊM] In lỗi chuyển đổi và lưu ghi chú theo file trong báo cáo JSON.
-            reported_bbl_read_errors = set()
+            # [THÊM] Lưu ghi chú lỗi .bbl theo file trong báo cáo JSON.
             if bbl_issues:
                 version_report[version]["bbl_conversion_issues"] = bbl_issues
                 for entry in bbl_issues:
                     bbl_issue_counts[entry["code"]] += 1
-                    detail = f"{entry['file']}: {entry['note']}"
-                    print(f"[BBL ERROR] {publication_id(paper)}/{version} {entry['code']}: {detail}")
-                    if entry["code"] == "BBL_READ_ERROR":
-                        reported_bbl_read_errors.add(detail)
-            # [SỬA] Thay ghi chú chung bằng mã lỗi có thể lọc trong log và JSON.
+                    if verbose:
+                        print(f"[BBL ERROR] {publication_id(paper)}/{version} {entry['code']}: {entry['file']}: {entry['note']}")
+            # [SỬA] Thay ghi chú chung bằng mã lỗi có thể lọc trong báo cáo JSON.
             if not normalized:
                 if extracted_count:
                     issue = "REFERENCE_PARSE_FAILED"
@@ -417,12 +476,6 @@ def _process_paper_dirs(
                 reference_issue_counts[issue] += 1
                 version_report[version]["reference_issue"] = issue
                 version_report[version]["note"] = "No references were extracted from the checked sources."
-                details = ", ".join(f"{name}={state}" for name, state in source_checks.items())
-                print(f"[NO_REF VERSION] {publication_id(paper)}/{version} {issue}: {details}")
-            print(f"{paper}/{version}: {len(normalized)} refs [{source}]")
-            for error in errors:
-                if error not in reported_bbl_read_errors:
-                    print(f"  [WARNING] {error}")
 
         # [SỬA] Thay cảnh báo key cũ bằng audit theo bài, nhóm ref và phiên bản.
         # Do not pass cite_map_dir: the old helper deletes cite_map.json when empty.
@@ -441,9 +494,8 @@ def _process_paper_dirs(
             papers_with_dedup_issues += 1
         for issue in dedup_issues:
             dedup_issue_counts[issue["code"]] += 1
-            details = {key: value for key, value in issue.items() if key not in {"level", "code"}}
-            print(f"[DEDUP {issue['level']}] {pub_id} {issue['code']}: "
-                  f"{json.dumps(details, ensure_ascii=False)}")
+            if verbose:
+                print(f"[DEDUP {issue['level']}] {pub_id}: {issue['code']}")
 
         for ref in unique_refs:
             ref["source_arxiv_id"] = paper
@@ -477,7 +529,6 @@ def _process_paper_dirs(
             count_with_refs += 1
         else:
             no_ref_paper_ids.append(paper)
-            print(f"[NO_REF PAPER] {publication_id(paper)}: 0 references in all checked versions")
         # [MOI - JSON] Lưu kết quả theo arxiv_id, gồm các version và kết quả dedup.
         report_papers[paper] = {
             "status": "with_refs" if unique_refs else "no_refs",  # Có/không trích xuất được ref.
@@ -486,6 +537,8 @@ def _process_paper_dirs(
             "unique_references": unique_count,  # Tổng refs sau dedup.
             "deduplicated_count": removed_count,  # Số refs bị gộp do trùng.
             "dedup_reduction_pct": reduction_pct,  # [THÊM]
+            "bib_entries_seen": paper_bib_seen,
+            "bib_entries_skipped_uncited": paper_bib_skipped,
             "citation_key_replacements": len(cite_map),  # Số key cần đổi tên.
             "ambiguous_citation_keys": ambiguous,  # Key mapping nhập nhằng cần kiểm tra.
             "dedup_issues": dedup_issues,  # [THÊM] Bằng chứng để tra lại từng bài.
@@ -495,11 +548,19 @@ def _process_paper_dirs(
         if no_ref_diagnosis is not None:
             report_papers[paper]["no_ref_diagnosis"] = no_ref_diagnosis
             no_ref_group_counts[no_ref_diagnosis["group"] or "unclassified"] += 1
-        print(
-            f"[DONE] {paper}: {raw_count} "
-            f"raw -> {unique_count} unique; removed={removed_count} "
-            f"({_format_percentage(reduction_pct)}); output = references.bib + cite_map.json\n"
-        )
+        if verbose:
+            print(
+                f"[REF] {paper}: {raw_count} raw -> {unique_count} unique "
+                f"(skipped {paper_bib_skipped:,} uncited .bib, issues={len(dedup_issues)})"
+            )
+        elif paper_index % 50 == 0 or paper_index == papers_total:
+            print(
+                f"[REF] {paper_index}/{papers_total} papers | with_refs={count_with_refs} | "
+                f"raw={total_raw_references:,} -> unique={total_unique_references:,} | "
+                f"uncited_bib_skipped={total_bib_entries_skipped_uncited:,} | "
+                f"dedup_issues={papers_with_dedup_issues}",
+                flush=True,
+            )
 
     # [THÊM] Tính tỷ lệ trên tổng số bài và tổng số ref trước dedup của lần chạy.
     papers_total = len(paper_dirs)
@@ -519,6 +580,8 @@ def _process_paper_dirs(
         "versions_recovered_from_papers_bib": versions_from_papers,  # .bib
         "versions_recovered_from_papers_bbl": versions_from_papers_bbl,  # [NEW] .bbl
         "versions_without_refs": versions_with_no_refs,  # Không parse được ref.
+        "bib_entries_seen": total_bib_entries_seen,
+        "bib_entries_skipped_uncited": total_bib_entries_skipped_uncited,
     }
     # [MOI - JSON] Ghép summary và kết quả từng bài thành một JSON.
     report = {
@@ -571,9 +634,11 @@ def _process_paper_dirs(
         f"  References after dedup (sum per paper): {total_unique_references:,} "
         f"({_format_percentage(references_after_dedup_pct)} of before dedup)\n"
         f"  References removed by dedup: {total_removed_references:,} "
-        f"({_format_percentage(references_removed_by_dedup_pct)} of before dedup)"
+        f"({_format_percentage(references_removed_by_dedup_pct)} of before dedup)\n"
+        f"  Uncited .bib entries skipped: {total_bib_entries_skipped_uncited:,} "
+        f"(of {total_bib_entries_seen:,} seen)\n"
+        f"  Papers with dedup issues: {papers_with_dedup_issues:,}"
     )
-    print("[SUMMARY]", report["summary"])  # In thống kê tổng quan.
     return summary
 
 
@@ -589,6 +654,7 @@ if __name__ == "__main__":
                         help="Folder containing original .bib and .bbl files")
     # [MOI] Giới hạn số bài để test; mặc định xử lý tất cả.
     parser.add_argument("--max-papers", type=int, default=None, help="Process N papers for testing")
+    parser.add_argument("--verbose", action="store_true", help="Print per-paper details")
     # Accept previous command-line option without copying any files.
     parser.add_argument("--no-copy-source-bibs", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -604,4 +670,5 @@ if __name__ == "__main__":
         papers_dir=args.papers_dir,
         max_papers=args.max_papers,
         statistics_path=statistics_path,
+        verbose=args.verbose,
     )

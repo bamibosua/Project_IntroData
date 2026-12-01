@@ -84,6 +84,16 @@ def _merge_records(
         if old in (None, "", []):
             if new not in (None, "", []):
                 target[field] = deepcopy(new)
+                if field == "title":
+                    target["normalized_title"] = normalize_text(target[field])
+                elif field == "doi":
+                    target["normalized_doi"] = normalize_doi(target[field])
+                elif field == "arxiv_id":
+                    target["normalized_arxiv_id"] = normalize_arxiv_id(target[field])
+                elif field in ("authors", "author_text"):
+                    target["normalized_authors"] = normalize_text(
+                        target.get("author_text") or " ".join(target.get("authors") or [])
+                    )
 
         elif new not in (None, "", []) and old != new:
             conflict = {
@@ -336,7 +346,7 @@ def deduplicate_references(
         cite_map, ambiguous = build_cite_map(key_mapping)
         save_cite_map(cite_map, pub_id, cite_map_dir)
         if ambiguous:
-            print(f"[CẢNH BÁO] {pub_id}: key trỏ tới canonical khác nhau giữa các version "
-                  f"(không đưa vào cite_map.json): {ambiguous}")
+            print(f"[WARNING] {pub_id}: {len(ambiguous)} ambiguous citation key(s) across versions "
+                  f"(excluded from cite_map.json).")
 
     return unique, key_mapping

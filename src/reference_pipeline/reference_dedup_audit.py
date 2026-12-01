@@ -31,6 +31,7 @@ if not __package__:
 
 
 from .processing.reference_deduplicator import deduplicate_references, build_cite_map
+from .extraction.citation_extractor import extract_citation_keys_from_text
 from .extraction.reference_diagnostics import manual_reference_evidence, merged_tex_path
 from .processing.reference_normalizer import normalize_reference, normalize_doi, normalize_arxiv_id, normalize_text
 from .extraction.reference_extractor import extract_bibitems, remove_latex_comments, REF_HEADING_RE
@@ -351,21 +352,11 @@ def _safe_text(path: Path) -> str:
     return path.read_text(encoding='utf-8-sig', errors='replace')
 
 
-# [THÊM] Xác định key thực sự được trích dẫn để audit thư viện .bib lớn.
-_CITATION_KEYS_RE = re.compile(
-    r'\\(?:cite[a-zA-Z]*|nocite|autocite|parencite|textcite|footcite)\b'
-    r'\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^{}]*)\}',
-    re.IGNORECASE,
-)
-
-
 def _citation_keys_in_text(text: str) -> set[str]:
-    return {
-        key.strip()
-        for group in _CITATION_KEYS_RE.findall(text)
-        for key in group.split(',')
-        if key.strip()
-    }
+    keys, nocite_all = extract_citation_keys_from_text(text)
+    if nocite_all:
+        keys.add('*')
+    return keys
 
 
 def inspect_merged_source(tex_path: Path) -> dict:
