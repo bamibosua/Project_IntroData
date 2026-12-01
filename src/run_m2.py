@@ -541,6 +541,8 @@ def parse_args(argv=None):
     parser.add_argument("--no-heavy-first", action="store_true", help="keep alphabetical submission order")
     parser.add_argument("--keep-container-text", action="store_true",
                         help="store full text in paragraphs/lists/items as well")
+    parser.add_argument("--keep-spool", action="store_true",
+                        help="keep _spool directory after assembling final tables")
     return parser.parse_args(argv)
 
 
@@ -558,6 +560,7 @@ def main(argv=None) -> int:
         out_dir = DEDUP / f"limit_{args.limit}"
     elif args.paper_id:
         out_dir = DEDUP / f"paper_{args.paper_id}"
+    bibtex_out = out_dir / "bibtex.jsonl" if (args.limit or args.paper_id) else REFERENCES / "bibtex.jsonl"
     directories = {k: str(v) for k, v in (("work", WORK), ("parsed", PARSED), ("cleaned", CLEANED),
                                            ("references", REFERENCES))}
     shutil.rmtree(WORK, ignore_errors=True)
@@ -573,7 +576,14 @@ def main(argv=None) -> int:
         todo.sort(key=lambda n: (-weight[n], n))
     workers = max(1, min(args.workers, len(todo) or 1))
 
-    measurement = benchmark.Benchmark(ROOT, workers, [PARSED, CLEANED, REFERENCES, DEDUP])
+    final_table_paths = [
+        out_dir / "elements.jsonl",
+        out_dir / "hierarchy.jsonl",
+        out_dir / "coverage.jsonl",
+        bibtex_out,
+        out_dir / "dedup_summary.json",
+    ]
+    measurement = benchmark.Benchmark(ROOT, workers, [PARSED, CLEANED, REFERENCES, out_dir], final_table_paths)
     measurement.start()
     counts, failures = {"ok": 0, "empty": 0, "failed": 0}, []
     issue_counts = {name: {"warning": 0, "error": 0} for name in STAGE_NAMES}
@@ -601,7 +611,7 @@ def main(argv=None) -> int:
             return  # not spooled: the next run tries it again
         result = outcome["result"]
         chunks = {"bibtex": outcome["bibtex"].encode("utf-8")}
-        meta = {"status": outcome["status"], "versions": outcome["versions"],
+        meta = {"status": outcome["status"], "versions": outcome["versions"], "parse": outcome["parse"],
                 "cite_renames": len(outcome["cite_map"]), "references": outcome["references"], "stats": None}
         if result is not None:
             chunks["elements"] = _rows(result["elements"])
@@ -637,7 +647,6 @@ def main(argv=None) -> int:
         keys = sorted(k for k in spool.index if k in selected)
         for table in ("elements", "hierarchy", "coverage"):
             spool.assemble(keys, table, out_dir / f"{table}.jsonl")
-        bibtex_out = out_dir / "bibtex.jsonl" if (args.limit or args.paper_id) else REFERENCES / "bibtex.jsonl"
         bibtex_out.parent.mkdir(parents=True, exist_ok=True)
         spool.assemble(keys, "bibtex", bibtex_out)
 
@@ -645,9 +654,12 @@ def main(argv=None) -> int:
         versions = ok_versions = empty_versions = 0
         refs_raw_total = refs_unique_total = bib_seen_total = bib_skipped_total = 0
         status_counts = {"ok": 0, "empty": 0, "failed": counts["failed"]}
+        parse_status_counts: dict[str, int] = {"ok": 0, "partial": 0, "failed": 0, "empty": 0}
         for key in keys:
             meta = spool.index[key]
             status_counts[meta["status"]] += 1
+            for p_status, p_count in (meta.get("parse") or {}).items():
+                parse_status_counts[p_status] = parse_status_counts.get(p_status, 0) + int(p_count)
             ref_meta = meta.get("references") or {}
             refs_raw_total += ref_meta.get("raw", 0)
             refs_unique_total += ref_meta.get("unique", 0)
@@ -660,6 +672,8 @@ def main(argv=None) -> int:
                 versions += meta["version_count"]
                 ok_versions += meta["ok_versions"]
                 empty_versions += meta["empty_versions"]
+        parse_total = sum(parse_status_counts.values())
+        parse_success_rate_pct = round(100.0 * parse_status_counts["ok"] / parse_total, 2) if parse_total else 0.0
         all_report = everyone.report()
         summary = {
             "stage": "m2_parallel_pipeline",
@@ -667,6 +681,8 @@ def main(argv=None) -> int:
             "publications": len(names),
             "resumed_publications": resumed,
             "publication_status": status_counts,
+            "parse_status_counts": parse_status_counts,
+            "parse_success_rate_pct": parse_success_rate_pct,
             "failures": failures,
             "coverage": {"versions": versions, "versions_with_elements": ok_versions,
                          "empty_versions": empty_versions},
@@ -718,6 +734,8 @@ def main(argv=None) -> int:
         for handle in issue_files.values():
             handle.close()
         spool.close()
+        if completed and not counts["failed"] and not args.keep_spool:
+            shutil.rmtree(out_dir / "_spool", ignore_errors=True)
         shutil.rmtree(WORK, ignore_errors=True)
         try:
             measurement.finish({"publication_status": counts, "exit_code": code, "completed": completed})

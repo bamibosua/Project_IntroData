@@ -12,13 +12,18 @@ import uuid
 import psutil
 
 
-def tree_bytes(path):
+def tree_bytes(path, *, exclude_names=()):
     """Total size of all files below path (0 when it does not exist)."""
     total = 0
     path = Path(path)
     if not path.exists():
         return 0
-    for directory, _, files in os.walk(path):
+    if path.is_file():
+        return path.stat().st_size
+    exclude_set = set(exclude_names)
+    for directory, dirnames, files in os.walk(path):
+        if exclude_set:
+            dirnames[:] = [d for d in dirnames if d not in exclude_set]
         for name in files:
             try:
                 total += (Path(directory) / name).stat().st_size
@@ -30,10 +35,11 @@ def tree_bytes(path):
 class Benchmark:
     """Samples RSS of this process plus every worker process while M2 runs."""
 
-    def __init__(self, root, workers, output_dirs):
+    def __init__(self, root, workers, output_dirs, final_table_paths=None):
         self.root = Path(root)
         self.workers = workers
         self.output_dirs = [Path(p) for p in output_dirs]
+        self.final_table_paths = [Path(p) for p in (final_table_paths or [])]
         self.started = datetime.datetime.now(datetime.timezone.utc).isoformat()
         self.t0 = time.perf_counter()
         self.papers, self.errors = {}, set()
@@ -104,11 +110,27 @@ class Benchmark:
             if span
             else samples[0][1] if samples else None
         )
+        output_bytes_by_dir = None
         try:
-            output_bytes = sum(tree_bytes(p) for p in self.output_dirs)
+            output_bytes_by_dir = {
+                p.name: tree_bytes(p, exclude_names=("_spool",))
+                for p in self.output_dirs
+            }
+            output_bytes = sum(output_bytes_by_dir.values())
         except OSError:
             output_bytes = None
             self.errors.add("output_size_incomplete")
+        final_tables_bytes_by_file = None
+        final_tables_bytes = None
+        if self.final_table_paths:
+            try:
+                final_tables_bytes_by_file = {
+                    p.name: tree_bytes(p) for p in self.final_table_paths
+                }
+                final_tables_bytes = sum(final_tables_bytes_by_file.values())
+            except OSError:
+                final_tables_bytes = None
+                self.errors.add("final_tables_size_incomplete")
         stage_totals = {}
         for row in self.papers.values():
             for name, value in row["stages_sec"].items():
@@ -125,7 +147,10 @@ class Benchmark:
             "sampled_peak_rss_bytes": max((v for _, v in samples), default=None),
             "mean_rss_bytes": mean_rss,
             "sampled_peak_disk_bytes": self.disk_peak,
+            "final_tables_bytes": final_tables_bytes,
+            "final_tables_bytes_by_file": final_tables_bytes_by_file,
             "final_dataset_bytes": output_bytes,
+            "output_bytes_by_dir": output_bytes_by_dir,
             "papers": [{"publication": k, **v} for k, v in sorted(self.papers.items())],
             "warnings": sorted(self.errors),
             "measurement": {
@@ -133,6 +158,8 @@ class Benchmark:
                 "disk_interval_sec": 60,
                 "ram_scope": "parent process plus all worker processes (summed sampled RSS)",
                 "disk_scope": str(self.root / "data"),
+                "final_tables_scope": "final assembled JSONL tables and dedup_summary.json",
+                "final_dataset_scope": "output directories excluding temporary _spool",
                 "paper_time": "latency of one publication through parse, cleanup, reference dedup and full-text dedup inside its worker",
                 "wall_per_paper": "end-to-end wall time divided by publications (reflects parallel speedup)",
                 "peaks": "largest sampled observation, not a guaranteed absolute peak",
