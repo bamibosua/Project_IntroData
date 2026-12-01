@@ -338,13 +338,34 @@ class Pipeline:
         source = Source(self.paths['bibtex_source'])
         for name in source.find('cite_map.json'):
             data = json.loads(source.read(name))
-            aid = arxiv_id(data.get('publication_key'))
+            if not isinstance(data, dict):
+                continue
+            if 'publication_key' in data:
+                aid = arxiv_id(data.get('publication_key'))
+                bib_file = data.get('bib_file', 'references.bib')
+                cite_map_entries = data.get('cite_map') or {}
+                has_total_refs = 'total_refs' in data
+                total_refs = data.get('total_refs')
+                has_collision = bool(data.get('has_collision'))
+            else:
+                matched_key = next((k for k in data if arxiv_id(k)), None)
+                aid = arxiv_id(matched_key) if matched_key else (
+                    arxiv_id(name.rsplit('/', 2)[-2]) if '/' in name else None
+                )
+                raw_map = data.get(matched_key) if matched_key else {}
+                cite_map_entries = raw_map if isinstance(raw_map, dict) else {}
+                bib_file = 'references.bib'
+                has_total_refs = False
+                total_refs = None
+                has_collision = False
             if aid not in self.owners: continue
             cov = self.coverage[aid]
-            cov['bibtex_status'] = 'empty' if not data.get('total_refs') else 'provisional'
+            if has_total_refs:
+                cov['bibtex_status'] = 'empty' if not total_refs else 'provisional'
             groups = defaultdict(list)
-            bibname = name.rsplit('/', 1)[0] + '/' + data.get('bib_file', 'references.bib')
-            if data.get('has_collision'): self.issue('m2_collision_flag', aid)
+            parent = (name.rsplit('/', 1)[0] + '/') if '/' in name else ''
+            bibname = parent + bib_file
+            if has_collision: self.issue('m2_collision_flag', aid)
             failed_keys = set()
             for entry, error in parse_bib(source.read(bibname)):
                 if error:
@@ -373,13 +394,15 @@ class Pipeline:
                 for field in ('title', 'authors', 'year'):
                     if row[field] is None: self.issue('bibtex_missing_' + field, aid, key)
                 groups[key].append(row)
+            if not has_total_refs:
+                cov['bibtex_status'] = 'empty' if (not groups and not failed_keys) else 'provisional'
             for key, group in groups.items():
                 if key in failed_keys: continue
                 self.counts['bibtex_duplicate_key_rows'] += len(group) - 1
                 row = self.merge(group, key, aid, 'bibtex_key_conflict')
                 if row:
                     self.sinks['bibtex'].add(row); cov['bibtex_clean'] += 1
-            for old, new in data.get('cite_map', {}).items():
+            for old, new in cite_map_entries.items():
                 if old != new:
                     self.issue('citation_alias_requires_m2_review', aid, {'source': old, 'target': new})
             # Preserve source keys. Do not apply unverified aliases or merge by similarity.
@@ -431,6 +454,11 @@ class Pipeline:
         try:
             for table in ('elements', 'hierarchy'):
                 files = source.find(table + '.jsonl')
+                if len(files) > 1:
+                    for preferred in (table + '.jsonl', f'dedup_fulltext/{table}.jsonl'):
+                        if preferred in files:
+                            files = [preferred]
+                            break
                 if len(files) != 1: raise ValueError(f'Expected one {table}.jsonl, got {len(files)}')
                 with source.open(files[0]) as f:
                     for line_no, line in enumerate(f, 1):
