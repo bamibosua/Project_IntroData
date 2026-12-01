@@ -122,7 +122,7 @@ def _format_dedup_issue(item: dict) -> str:
 
 def process_publication(pid: str, papers: str, directories: dict, compact: bool = True) -> dict:
     """Worker: all four stages for one publication. Returns small picklable results."""
-    from parsing.runner import run as parse_run
+    from parsing.runner import default_meta_dir, run as parse_run
     from cleanup_normalize import cleanup_leaves
     from dedup_fulltext.engine import deduplicate_publication
     from reference_pipeline.main import process_dataset, publication_id
@@ -162,7 +162,10 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
         _quiet(parse_run, Path(papers), parsed, paper_id=pid, force=True)
         stages["parse"] = time.perf_counter() - t
         try:
-            summary = json.loads((parsed / "summary.json").read_text(encoding="utf-8"))
+            summary_path = default_meta_dir(parsed) / "summary.json"
+            if not summary_path.is_file():
+                summary_path = parsed / "summary.json"
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
             outcome["parse"] = summary.get("status_counts", {})
             outcome["versions"] = summary.get("versions_seen", 0)
         except (OSError, ValueError):

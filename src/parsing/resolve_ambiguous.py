@@ -21,8 +21,12 @@ from typing import Any, Callable
 import zipfile
 import zlib
 
-from src.downloader.client import ArchiveTooLarge, BlockedError, FastArxivClient, _NOT_FOUND_PAYLOAD
-from src.downloader.config import DEFAULT_DELAY, MAX_TAR_TOTAL_BYTES, MAX_UNCOMPRESSED_BYTES
+if __package__ and __package__.startswith("src."):
+    from src.downloader.client import ArchiveTooLarge, BlockedError, FastArxivClient, _NOT_FOUND_PAYLOAD
+    from src.downloader.config import DEFAULT_DELAY, MAX_TAR_TOTAL_BYTES, MAX_UNCOMPRESSED_BYTES
+else:
+    from downloader.client import ArchiveTooLarge, BlockedError, FastArxivClient, _NOT_FOUND_PAYLOAD
+    from downloader.config import DEFAULT_DELAY, MAX_TAR_TOTAL_BYTES, MAX_UNCOMPRESSED_BYTES
 
 from .models import status_reasons_from_diagnostics
 from .runner import (
