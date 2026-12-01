@@ -8,6 +8,7 @@ re-parses resolved versions with `forced_root`.
 from __future__ import annotations
 
 import argparse
+import csv
 import io
 import json
 from pathlib import Path, PurePosixPath
@@ -15,6 +16,7 @@ import posixpath
 import re
 import sys
 import tarfile
+import time
 from typing import Any, Callable
 import zipfile
 import zlib
@@ -28,9 +30,16 @@ from .runner import (
     _json_bytes,
     _utc_now,
     _write_atomic,
+    build_version_stat_row,
+    compute_publication_coverage_counts,
     configure_console,
+    default_meta_dir,
     process_and_commit_version,
+    root_resolution_method,
+    unique_source_file_count,
+    write_version_stats_csv,
 )
+from .telemetry import peak_rss_bytes
 
 _README_NAMES = frozenset({"00readme.xxx", "00readme.json"})
 _AMBIGUOUS_PREFIX = "Multiple documentclass roots: "
@@ -359,6 +368,24 @@ def _apply_summary_delta(
         ):
             totals[key] = max(0, int(totals.get(key, 0)) - old_val + new_val)
         totals["artifact_bytes"] = max(0, int(totals.get("artifact_bytes", 0)) - old_bytes + new_bytes)
+        totals["total_output_bytes"] = (
+            int(totals.get("artifact_bytes", 0)) + int(totals.get("publication_record_bytes", 0))
+        )
+
+    if "multi_file_versions" in summary:
+        old_multi = 1 if unique_source_file_count(old_record) > 1 else 0
+        new_multi = 1 if unique_source_file_count(new_record) > 1 else 0
+        summary["multi_file_versions"] = max(0, int(summary.get("multi_file_versions", 0)) - old_multi + new_multi)
+
+    root_counts = summary.get("root_resolution_counts")
+    if isinstance(root_counts, dict):
+        old_res = root_resolution_method(old_record)
+        new_res = root_resolution_method(new_record)
+        if old_res in root_counts:
+            root_counts[old_res] -= 1
+            if root_counts[old_res] <= 0:
+                del root_counts[old_res]
+        root_counts[new_res] = root_counts.get(new_res, 0) + 1
 
     heading_counts = summary.get("heading_counts")
     if isinstance(heading_counts, dict):
@@ -378,13 +405,36 @@ def _apply_summary_delta(
     total_seen = summary.get("versions_seen", 0)
     if total_seen and isinstance(status_counts, dict):
         summary["status_rates"] = {k: v / total_seen for k, v in status_counts.items()}
+        summary["parsing_success_rate"] = status_counts.get("ok", 0) / total_seen
     summary["finished_at"] = _utc_now()
+
+
+def _load_version_stats_csv(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
+    if not path.is_file():
+        return {}
+    rows: dict[tuple[str, int], dict[str, Any]] = {}
+    try:
+        with path.open("r", encoding="utf-8", newline="") as fh:
+            for raw in csv.DictReader(fh):
+                pub = raw.get("publication_key")
+                ver_raw = raw.get("version")
+                if not pub or not ver_raw:
+                    continue
+                try:
+                    ver = int(ver_raw)
+                except ValueError:
+                    continue
+                rows[(pub, ver)] = dict(raw)
+    except OSError:
+        return {}
+    return rows
 
 
 def resolve_ambiguous_versions(
     input_dir: Path,
     output_dir: Path,
     *,
+    meta_dir: Path | None = None,
     delay: float = DEFAULT_DELAY,
     retry_checked: bool = False,
     limit: int | None = None,
@@ -392,9 +442,11 @@ def resolve_ambiguous_versions(
     fetch_fn: Callable[[str], bytes] | None = None,
 ) -> dict[str, Any]:
     """Run Pass 2 00README resolution for all failed `ambiguous_root` versions in output_dir."""
+    pass2_start = time.perf_counter()
     input_dir = Path(input_dir).resolve()
     output_dir = Path(output_dir).resolve()
-    report_path = output_dir / _RESOLUTION_REPORT_NAME
+    meta_dir = default_meta_dir(output_dir) if meta_dir is None else Path(meta_dir).resolve()
+    report_path = meta_dir / _RESOLUTION_REPORT_NAME
 
     previous_records: dict[str, dict[str, Any]] = {}
     if report_path.is_file():
@@ -418,7 +470,7 @@ def resolve_ambiguous_versions(
     downloader = fetch_fn if fetch_fn is not None else client.fetch_version
     code = _code_signature()
 
-    summary_path = output_dir / "summary.json"
+    summary_path = meta_dir / "summary.json"
     summary_data: dict[str, Any] | None = None
     if summary_path.is_file():
         try:
@@ -427,6 +479,10 @@ def resolve_ambiguous_versions(
                 summary_data = loaded
         except (OSError, ValueError, UnicodeError):
             summary_data = None
+
+    version_stats_path = meta_dir / "version_stats.csv"
+    csv_rows = _load_version_stats_csv(version_stats_path)
+    csv_dirty = False
 
     counts = {
         "scanned": len(ambiguous_items),
@@ -518,6 +574,9 @@ def resolve_ambiguous_versions(
         if summary_data is not None:
             _apply_summary_delta(summary_data, old_record, new_record, old_bytes, new_bytes)
             summary_dirty = True
+        if csv_rows:
+            csv_rows[(pub, ver)] = build_version_stat_row(pub, ver, new_record, new_bytes, False)
+            csv_dirty = True
 
         counts["resolved"] += 1
         previous_records[ver_key] = {
@@ -529,13 +588,44 @@ def resolve_ambiguous_versions(
             "checked_at": _utc_now(),
         }
 
-    if summary_dirty and summary_data is not None:
+    pass2_elapsed = round(time.perf_counter() - pass2_start, 6)
+    if csv_dirty and csv_rows:
+        write_version_stats_csv(version_stats_path, list(csv_rows.values()))
+
+    if summary_data is not None and (summary_dirty or ambiguous_items):
+        summary_data["pass2_wall_seconds"] = pass2_elapsed
+        summary_data["pass2_counts"] = dict(counts)
+        base_pass1 = float(summary_data.get("pass1_wall_seconds", summary_data.get("wall_seconds", 0.0)))
+        summary_data["wall_seconds"] = base_pass1 + pass2_elapsed
+        pub_seen = summary_data.get("publications_seen", 0)
+        ver_seen = summary_data.get("versions_seen", 0)
+        summary_data["avg_seconds_per_publication"] = (
+            round(summary_data["wall_seconds"] / pub_seen, 6) if pub_seen else None
+        )
+        summary_data["avg_seconds_per_version"] = (
+            round(summary_data["wall_seconds"] / ver_seen, 6) if ver_seen else None
+        )
+        cur_rss = peak_rss_bytes()
+        prev_rss = summary_data.get("peak_rss_bytes")
+        best_rss = max((v for v in (prev_rss, cur_rss) if v is not None), default=None)
+        summary_data["peak_rss_bytes"] = best_rss
+        summary_data["peak_rss_mb"] = round(best_rss / 1_000_000, 3) if best_rss is not None else None
+        if csv_rows:
+            pub_statuses: dict[str, list[str]] = {}
+            for (pub_key, _), row in csv_rows.items():
+                pub_statuses.setdefault(pub_key, []).append(str(row.get("status", "")))
+            summary_data["publication_coverage_counts"] = compute_publication_coverage_counts(
+                pub_statuses, int(summary_data.get("publication_empty_count", 0))
+            )
+        summary_data["finished_at"] = _utc_now()
         _write_atomic(summary_path, _json_bytes(summary_data))
 
     report = {
         "updated_at": _utc_now(),
         "input_dir": str(input_dir),
         "output_dir": str(output_dir),
+        "meta_dir": str(meta_dir),
+        "pass2_wall_seconds": pass2_elapsed,
         "counts": counts,
         "versions": dict(sorted(previous_records.items())),
     }
@@ -550,6 +640,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--input-dir", type=Path, default=Path("data/output/papers"))
     parser.add_argument("--output-dir", type=Path, default=Path("data/output/parsed_structure"))
+    parser.add_argument(
+        "--meta-dir",
+        type=Path,
+        default=None,
+        help="Measurement output directory (default: adjacent parsed-structure-meta)",
+    )
     parser.add_argument("--delay", type=float, default=DEFAULT_DELAY)
     parser.add_argument("--retry-checked", action="store_true")
     parser.add_argument("--limit", type=int, default=None)
@@ -558,6 +654,7 @@ def main(argv: list[str] | None = None) -> int:
     report = resolve_ambiguous_versions(
         args.input_dir,
         args.output_dir,
+        meta_dir=args.meta_dir,
         delay=args.delay,
         retry_checked=args.retry_checked,
         limit=args.limit,
