@@ -62,8 +62,8 @@ else:
 
 logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_INPUT = str(PROJECT_ROOT / "data" / "input" / "papers_index.json")
-DEFAULT_OUT = str(PROJECT_ROOT / "data" / "output" / "papers")
+DEFAULT_INPUT = str(PROJECT_ROOT / "data" / "input" / "milestone1" / "papers_index.json")
+DEFAULT_OUT = str(PROJECT_ROOT / "data" / "milestone1" / "papers")
 load_papers = load_index  # Keep the diagnostic script on the same index loader.
 
 

@@ -31,37 +31,25 @@ dist/
 *.egg-info/
 .eggs/
 
+# Corpora, checkpoints and pipeline outputs at any directory level
 papers/
 parsed_structure/
 reference_output/
 cleaned_structure/
 bbl/
 reference_output.zip/
-
 cite_map/
-data/
-data/output/discovery/
-
-data/
-*.md
-*.pdf
-
 paper_without_ref/
-
-src/reference_pipeline/export_papers_without_ref.py
-src/reference_pipeline/extracted_jsonl.py
-
-src/milestone3/
-
-
-*.zip/
-# Corpora, checkpoints and pipeline outputs at any directory level
-data/
-parsed_structure/
-cleaned_structure/
 papers_references_meta/
 benchmark_results.json
 benchmark_sessions.jsonl
+*.md
+*.pdf
+*.zip/
+
+src/reference_pipeline/export_papers_without_ref.py
+src/reference_pipeline/extracted_jsonl.py
+src/milestone3/
 
 # Keep notebook source files, ignore generated checkpoints
 .ipynb_checkpoints/
@@ -87,6 +75,20 @@ Desktop.ini
 # Selected measurement inputs for Jupyter Book
 !/data/
 /data/**
+!/data/milestone1/
+!/data/milestone1/discovery/
+!/data/milestone1/discovery/smart_summary.json
+!/data/milestone1/discovery/benchmark_sessions.jsonl
+!/data/milestone1/meta/
+!/data/milestone1/meta/download/
+!/data/milestone1/meta/download/download_status.json
+!/data/milestone1/meta/download/download_summary.json
+!/data/milestone1/meta/references/
+!/data/milestone1/meta/references/crawl_log.jsonl
+!/data/milestone1/meta/benchmarks/
+!/data/milestone2/
+!/data/milestone2/meta/
+!/data/milestone2/meta/benchmarks/
 !/data/output/
 !/data/output/benchmark/
 !/data/output/benchmark/20261114T153518_01f04206.json

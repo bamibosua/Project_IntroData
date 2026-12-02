@@ -642,13 +642,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Pass 2: resolve remaining ambiguous_root versions using in-RAM arXiv 00README."
     )
-    parser.add_argument("--input-dir", type=Path, default=Path("data/output/papers"))
-    parser.add_argument("--output-dir", type=Path, default=Path("data/output/parsed_structure"))
+    project_root = Path(__file__).resolve().parents[2]
+    parser.add_argument("--input-dir", type=Path, default=project_root / "data" / "milestone1" / "papers")
+    parser.add_argument("--output-dir", type=Path, default=project_root / "data" / "milestone2" / "parsed_structure")
     parser.add_argument(
         "--meta-dir",
         type=Path,
         default=None,
-        help="Measurement output directory (default: adjacent parsed-structure-meta)",
+        help="Measurement output directory (default: <output-parent>/meta/parsed_meta)",
     )
     parser.add_argument("--delay", type=float, default=DEFAULT_DELAY)
     parser.add_argument("--retry-checked", action="store_true")

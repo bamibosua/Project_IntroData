@@ -11,14 +11,14 @@ publication (PARSE -> CLEANUP -> DEDUP_REF -> DEDUP_FULLTEXT), so all CPU cores 
 * The spool is also the checkpoint: running the same command again skips publications that are already in it
   (`--restart` discards it).
 
-Inputs : data/output/papers/<pub>/vN/...        (Milestone 1)
-Outputs: data/output/parsed_structure/<pub>/vN/{outline.json,merged.tex}
-         data/output/cleaned_structure/<pub>/vN/cleaned_nodes.json
-         data/output/reference_output/papers_with_ref|papers_without_ref/.../<pub>/{references.bib,cite_map.json}
-         data/output/reference_output/{bibtex.jsonl,reference_statistics.json}
-         data/output/reference_output_reports/ (diagnostics used by --manual-only)
-         data/output/dedup_fulltext/{elements,hierarchy,coverage}.jsonl, dedup_summary.json
-         data/output/benchmark/m2_benchmark_*.json, data/output/m2_logs/<stage>_errors.jsonl
+Inputs : data/milestone1/papers/<pub>/vN/...        (Milestone 1)
+Outputs: data/milestone2/parsed_structure/<pub>/vN/{outline.json,merged.tex}
+         data/milestone2/cleaned_structure/<pub>/vN/cleaned_nodes.json
+         data/milestone2/reference_output/papers_with_ref|papers_without_ref/.../<pub>/{references.bib,cite_map.json}
+         data/milestone2/reference_output/{bibtex.jsonl,reference_statistics.json}
+         data/milestone2/meta/reference_reports/ (diagnostics used by --manual-only)
+         data/milestone2/dedup_fulltext/{elements,hierarchy,coverage}.jsonl, dedup_summary.json
+         data/milestone2/meta/benchmarks/m2_benchmark_*.json, data/milestone2/meta/logs/<stage>_errors.jsonl
 
 Usage: python run_m2.py [--papers-dir PATH] [--reference-output PATH] [--workers 2] [--limit N] [--paper-id ID]
 """
@@ -50,15 +50,16 @@ import m2_benchmark as benchmark  # noqa: E402
 logger = logging.getLogger("run_m2")
 STAGE_NAMES = ("PARSE", "CLEANUP", "DEDUP_REF", "DEDUP_FULLTEXT")
 
-DATA = ROOT / "data" / "output"
-PAPERS = DATA / "papers"
-PARSED = DATA / "parsed_structure"
-CLEANED = DATA / "cleaned_structure"
-REFERENCES = DATA / "reference_output"
-DEDUP = DATA / "dedup_fulltext"
+DATA_M1 = ROOT / "data" / "milestone1"
+DATA_M2 = ROOT / "data" / "milestone2"
+PAPERS = DATA_M1 / "papers"
+PARSED = DATA_M2 / "parsed_structure"
+CLEANED = DATA_M2 / "cleaned_structure"
+REFERENCES = DATA_M2 / "reference_output"
+DEDUP = DATA_M2 / "dedup_fulltext"
 SPOOL = DEDUP / "_spool"
-WORK = DATA / "_m2_work"
-LOGS = DATA / "m2_logs"  # <stage>_errors.jsonl, one file per stage
+WORK = DATA_M2 / "meta" / "work"
+LOGS = DATA_M2 / "meta" / "logs"  # <stage>_errors.jsonl, one file per stage
 PROGRESS_EVERY = 50
 PROGRESS_INTERVAL_SEC = 15.0
 HEARTBEAT_INTERVAL_SEC = 30.0

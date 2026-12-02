@@ -20,6 +20,7 @@ from .models import SCHEMA_VERSION, STAGE, status_reasons_from_diagnostics
 from .outline import build_outline
 from .telemetry import peak_rss_bytes
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 STATUSES = ("ok", "empty", "partial", "failed")
 ATOMIC_REPLACE_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8, 1.6, 2.0)
 SUMMARY_RETRY_INTERVAL_SECONDS = 30.0
@@ -48,9 +49,9 @@ _ROOT_RESOLUTION_DIAGNOSTICS = (
 
 
 def default_meta_dir(output_dir: Path) -> Path:
-    """Return the adjacent measurement directory, e.g. parsed-structure-meta."""
+    """Return the measurement directory for parsed output (e.g. meta/parsed_meta)."""
     resolved = Path(output_dir).resolve()
-    return resolved.parent / f"{resolved.name.replace('_', '-')}-meta"
+    return resolved.parent / "meta" / "parsed_meta"
 
 
 def root_resolution_method(record: dict) -> str:
@@ -860,13 +861,13 @@ def parse_publication_fast(
 def main(argv: list[str] | None = None) -> int:
     configure_console()
     parser = argparse.ArgumentParser(description="Gather LaTeX and construct a raw document/heading outline.")
-    parser.add_argument("--input-dir", type=Path, default=Path("data/output/papers"))
-    parser.add_argument("--output-dir", type=Path, default=Path("data/output/parsed_structure"))
+    parser.add_argument("--input-dir", type=Path, default=PROJECT_ROOT / "data" / "milestone1" / "papers")
+    parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "data" / "milestone2" / "parsed_structure")
     parser.add_argument(
         "--meta-dir",
         type=Path,
         default=None,
-        help="Measurement output directory (default: adjacent parsed-structure-meta)",
+        help="Measurement output directory (default: <output-parent>/meta/parsed_meta)",
     )
     parser.add_argument("--paper-id")
     parser.add_argument("--version", type=int)

@@ -91,7 +91,7 @@ class Benchmark:
         try:
             data_dir = self.root / "data"
             if self._papers_bytes is None:
-                self._papers_bytes = tree_bytes(data_dir / "output" / "papers")
+                self._papers_bytes = tree_bytes(data_dir / "milestone1" / "papers")
             size = self._papers_bytes + tree_bytes(data_dir, exclude_names=("papers",))
             self.disk_peak = max(self.disk_peak or 0, size)
         except OSError:
@@ -170,7 +170,7 @@ class Benchmark:
             },
             **(extra or {}),
         }
-        directory = self.root / "data/output/benchmark"
+        directory = self.root / "data/milestone2/meta/benchmarks"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / (
             "m2_benchmark_"
