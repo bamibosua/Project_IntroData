@@ -1,64 +1,17 @@
-"""Build citation candidates from the cleaned BibTeX and reference tables."""
-import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
+"""Selected-publication Cartesian pairs for the Milestone 3 pipeline."""
 import pandas as pd
 
+KEY = ['arxiv_id', 'citation_key']
+RKEY = ['arxiv_id', 'ref_arxiv_id']
+SPLITS = {'train', 'valid', 'test'}
+BIB_METADATA = ('title', 'authors', 'year', 'doi', 'journal', 'url', 'entry_type', 'eprint', 'archiveprefix')
 
-BASE = Path(__file__).resolve().parents[1]
-INPUT = BASE / 'input'
-OUTPUT = BASE / 'output'
-BIB_KEY = ['arxiv_id', 'citation_key']
-REF_KEY = ['arxiv_id', 'reference_arxiv_id']
-BIB_FILENAME = 'bibtex_clean.parquet'
-REF_FILENAME = 'references_clean.parquet'
-SAMPLE_SIZE = 5
-
-
-def require_columns(frame, columns, name):
-    missing = set(columns) - set(frame.columns)
-    if missing:
-        raise ValueError(f'[ERROR] {name}: missing columns {sorted(missing)}')
-
-
-def sample_key_rows(frame, mask, keys):
-    # [THÊM] Số dòng bắt đầu từ 1 để thành viên đối chiếu với bảng đầu vào.
-    positions = mask.fillna(False).to_numpy().nonzero()[0][:SAMPLE_SIZE]
-    sample = frame.iloc[positions][keys].copy()
-    sample.insert(0, 'row_number', positions + 1)
-    return sample.to_dict('records')
-
-
-def validate_keys(frame, keys, name):
-    require_columns(frame, keys, name)
-    problems = []
-    for key in keys:
-        values = frame[key]
-        text = values.astype('string')
-        trimmed = text.str.strip()
-        empty = values.isna() | trimmed.eq('')
-        wrong_type = values.notna() & ~values.map(lambda value: isinstance(value, str)).astype(bool)
-        padded = text.ne(trimmed).fillna(False)
-
-        for problem, mask in (
-            ('empty', empty), ('not a string', wrong_type), ('leading or trailing whitespace', padded),
-        ):
-            if mask.any():
-                sample = sample_key_rows(frame, mask, keys)
-                problems.append(f'{key}: {mask.sum():,} rows with {problem}. Examples: {sample}')
-
-    duplicated = frame.duplicated(keys, keep=False)
-    if duplicated.any():
-        sample = sample_key_rows(frame, duplicated, keys)
-        problems.append(f'duplicate keys {keys}: {duplicated.sum():,} rows involved. Examples: {sample}')
-
-    if problems:
-        raise ValueError(f'[ERROR] {name}: invalid candidate keys\n' + '\n'.join(problems))
+def require(df, cols, name):
+    missing = set(cols) - set(df.columns)
+    if missing: raise ValueError(f'{name}: missing {sorted(missing)}; actual={list(df.columns)}')
 
 
 def publication_coverage(bibtex, references):
-    # [THÊM] Mỗi bài đóng góp m x n cặp, với m mục BibTeX và n reference.
     counts = pd.concat([
         bibtex.groupby('arxiv_id', observed=True).size().rename('n_bibtex'),
         references.groupby('arxiv_id', observed=True).size().rename('n_references'),
@@ -67,135 +20,96 @@ def publication_coverage(bibtex, references):
     return counts
 
 
-def print_candidate_summary(coverage, actual_pairs):
-    both = coverage.loc[coverage['expected_pairs'].gt(0)]
-    bib_only = coverage.loc[coverage['n_references'].eq(0)]
-    ref_only = coverage.loc[coverage['n_bibtex'].eq(0)]
-    print(f'[INFO] Joined by citing arxiv_id. Publications with both inputs: {len(both):,}.')
-    print(f'[INFO] Candidate rows: {actual_pairs:,}. Expected: {coverage["expected_pairs"].sum():,} (sum of m x n per publication).')
+def keys(df, cols, name):
+    require(df, cols, name)
+    for col in cols:
+        bad = ~df[col].map(lambda v: isinstance(v, str) and bool(v) and v == v.strip())
+        if bad.any(): raise ValueError(f'{name}: invalid {col}: {df.loc[bad, cols].head().to_dict("records")}')
+    if df.duplicated(cols).any(): raise ValueError(f'{name}: duplicate keys {cols}')
 
-    if not bib_only.empty:
-        print(
-            f'[WARN] {len(bib_only):,} publications have no rows in {REF_FILENAME}. '
-            f'Their {bib_only["n_bibtex"].sum():,} BibTeX entries have 0 candidates.'
-        )
-        print('[WARN] Examples with the most BibTeX entries lacking candidates:')
-        print(bib_only.nlargest(SAMPLE_SIZE, 'n_bibtex')[['n_bibtex']].to_string())
+def alias(df, target, choices):
+    present = [c for c in [target, *choices] if c in df.columns]
+    if not present: raise ValueError(f'Missing {target}; actual={list(df.columns)}')
+    for c in present[1:]:
+        if not df[present[0]].astype('string').fillna('').equals(df[c].astype('string').fillna('')):
+            raise ValueError(f'Conflicting columns {present}')
+    return df.drop(columns=present[1:]).rename(columns={present[0]: target})
 
-    if not ref_only.empty:
-        print(f'[INFO] {len(ref_only):,} publications appear only in {REF_FILENAME} and add 0 pairs.')
-    if both.empty:
-        print('[WARN] No publication has both sides. Check the input coverage and arxiv_id format.')
+def clean_labels(df, source, null_is_no_match=False):
+    df = alias(df.copy(), 'groundtruth_arxiv_id', ['ground_truth_arxiv_id','ground_truth','matched_arxiv_id','target_arxiv_id','ref_arxiv_id','reference_arxiv_id'])
+    keys(df, KEY, source)
+    g = df['groundtruth_arxiv_id']
+    if not g.map(lambda v: pd.isna(v) or isinstance(v,str)).all(): raise ValueError(f'{source}: target IDs must be strings')
+    g = g.astype('string').str.strip().replace('', pd.NA)
+    df['groundtruth_arxiv_id'] = g
+    status_col = next((c for c in ['label_status','status'] if c in df), None)
+    if status_col:
+        s = df[status_col].astype('string').str.lower().str.strip().str.replace('-', '_').str.replace(' ', '_')
+        s = s.replace({'match':'matched','nomatch':'no_match','unmatched':'no_match','unknown':'unlabeled','pending':'unlabeled','not_labeled':'unlabeled','unlabelled':'unlabeled'})
+        if not s.isin(['matched','no_match','unlabeled']).all(): raise ValueError(f'{source}: unknown status values {s.unique().tolist()}')
     else:
-        print('[INFO] Publications with the most candidate pairs:')
-        print(both.nlargest(SAMPLE_SIZE, 'expected_pairs').to_string())
+        if g.isna().any() and not null_is_no_match:
+            raise ValueError(f'{source}: null ground truth without label_status. Confirm with Person 2; use --null-means-no-match only if null rows are confirmed no-match.')
+        s = pd.Series('matched', index=df.index).mask(g.isna(), 'no_match')
+    if ((s.eq('matched') & g.isna()) | (~s.eq('matched') & g.notna())).any(): raise ValueError(f'{source}: status/ground truth conflict')
+    df['label_status'] = s
+    df['label_source'] = source
+    return df[KEY + ['groundtruth_arxiv_id','label_status','label_source']]
 
+def prepare(bib, ref, manual, auto, splits, null_is_no_match=False):
+    ref = alias(ref.copy(), 'ref_arxiv_id', ['reference_arxiv_id'])
+    keys(bib, KEY, 'bibtex'); keys(ref, RKEY, 'references'); keys(splits,['arxiv_id'],'splits')
+    require(splits,['partition'],'splits')
+    if not splits.partition.isin(SPLITS).all(): raise ValueError('partition must be train/valid/test')
+    if set(splits.partition) != SPLITS: raise ValueError('All three partitions must exist')
+    manual = clean_labels(manual, 'manual', null_is_no_match)
+    auto = clean_labels(auto, 'automatic', null_is_no_match)
+    if set(manual.arxiv_id) & set(auto.arxiv_id): raise ValueError('Manual and automatic publication pools overlap')
+    labels = pd.concat([manual,auto], ignore_index=True)
+    keys(labels, KEY, 'labels')
+    selected = set(splits.arxiv_id)
+    if not selected <= set(labels.arxiv_id): raise ValueError('Selected publication lacks label records')
+    if not set(labels.arxiv_id) <= selected: raise ValueError('Label publications missing from splits')
+    if not selected <= set(bib.arxiv_id): raise ValueError('Selected publication missing from BibTeX')
+    bib = bib[bib.arxiv_id.isin(selected)].copy(); ref = ref[ref.arxiv_id.isin(selected)].copy()
+    entries = bib[KEY].merge(splits[['arxiv_id','partition']], on='arxiv_id', validate='many_to_one')
+    if len(labels.merge(entries[KEY],on=KEY)) != len(labels): raise ValueError('Labels contain unknown citation keys; reconcile with unified M2 table')
+    entries = entries.merge(labels,on=KEY,how='left',validate='one_to_one')
+    entries['label_status'] = entries.label_status.fillna('unlabeled')
+    sources = labels[['arxiv_id','label_source']].drop_duplicates().set_index('arxiv_id').label_source
+    entries['label_source'] = entries.arxiv_id.map(sources)
+    entries['candidate_count'] = entries.arxiv_id.map(ref.groupby('arxiv_id').size()).fillna(0).astype('int64')
+    matched = entries.loc[entries.label_status.eq('matched'), KEY+['groundtruth_arxiv_id']]
+    check = matched.merge(ref[RKEY],left_on=['arxiv_id','groundtruth_arxiv_id'],right_on=RKEY,how='left',indicator=True)
+    if check['_merge'].ne('both').any(): raise ValueError(f'Ground truth not in candidate set: {check.loc[check._merge.ne("both"),KEY+["groundtruth_arxiv_id"]].head().to_dict("records")}')
+    if (entries.label_source.eq('automatic') & entries.label_status.eq('unlabeled')).any(): raise ValueError('Automatic publications must have labels for all entries')
+    return bib, ref, entries
 
-def build_candidate_pairs(bibtex, references):
-    # [THÊM] Ghép mọi mục BibTeX với mọi reference trong cùng bài báo.
-    bib = bibtex.rename(columns={
-        column: f'bib_{column}' for column in bibtex.columns if column not in BIB_KEY
-    })
-    ref = references.rename(columns={
-        column: f'ref_{column}' for column in references.columns
-        if column not in REF_KEY and not column.startswith('ref_')
-    })
-    return bib.merge(ref, on='arxiv_id', how='inner')
+def pair_frames(bib,ref):
+    # Only IDs + actual metadata; no ground truth or partition in X construction.
+    bcols = KEY + [c for c in BIB_METADATA if c in bib]
+    rcols = RKEY + [c for c in ['ref_title','ref_authors','ref_submission_date'] if c in ref]
+    b = bib[bcols].rename(columns={c:'bib_'+c for c in bcols if c not in KEY})
+    r = ref[rcols]
+    groups = {p:g for p,g in r.groupby('arxiv_id',sort=False)}
+    for pub, block in b.groupby('arxiv_id',sort=False):
+        if pub not in groups: continue
+        # Chunk by BibTeX rows, preserving all reference candidates.
+        other = groups[pub]; step = max(1, 32768 // len(other))
+        for i in range(0,len(block),step): yield block.iloc[i:i+step].merge(other,on='arxiv_id',how='inner')
 
-
-def generate_candidates(bibtex, references):
-    """Build pairs and an entry index from the two cleaned tables."""
-    validate_keys(bibtex, BIB_KEY, BIB_FILENAME)
-    ref_key = ['arxiv_id', 'ref_arxiv_id'] if 'reference_arxiv_id' not in references else REF_KEY
-    validate_keys(references, ref_key, REF_FILENAME)
-    references = references.rename(columns={'ref_arxiv_id': 'reference_arxiv_id'})
-
-    coverage = publication_coverage(bibtex, references)
-    # [THÊM] Giữ cả mục BibTeX có 0 ứng viên để theo dõi độ phủ dữ liệu.
-    entries = bibtex[BIB_KEY].copy()
-    entries['candidate_count'] = entries['arxiv_id'].map(coverage['n_references'])
-    pairs = build_candidate_pairs(bibtex, references)
-    expected = int(coverage['expected_pairs'].sum())
-    if len(pairs) != expected:
-        actual = pairs.groupby('arxiv_id', observed=True).size().rename('actual_pairs')
-        comparison = coverage.join(actual, how='outer').fillna(0)
-        mismatches = comparison.loc[comparison['expected_pairs'].ne(comparison['actual_pairs'])]
-        raise ValueError(
-            f'[ERROR] Candidate join produced {len(pairs):,} rows, expected {expected:,}. '
-            f'Example publications with different counts:\n{mismatches.head(SAMPLE_SIZE).to_string()}'
-        )
-
-    print_candidate_summary(coverage, len(pairs))
-
-    stats = {
-        'publications_with_bibtex': int(entries['arxiv_id'].nunique()),
-        'publications_with_candidates': int(pairs['arxiv_id'].nunique()),
-        'bibtex_entries': len(entries),
-        'entries_without_candidates': int(entries['candidate_count'].eq(0).sum()),
-        'candidate_pairs': len(pairs),
-    }
-    return pairs, entries, stats
-
-
-def save_candidate_outputs(pairs, entries, stats):
-    summary = json.dumps(stats, indent=2, ensure_ascii=False)
-
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    filenames = (
-        'candidate_pairs_clean.parquet',
-        'entry_index_clean.parquet',
-        'candidate_statistics_clean.json',
-    )
-    with TemporaryDirectory(prefix='.candidate-', dir=OUTPUT.parent) as staging:
-        staging = Path(staging)
-        pairs.to_parquet(staging / filenames[0], index=False)
-        entries.to_parquet(staging / filenames[1], index=False)
-        (staging / filenames[2]).write_text(summary + '\n', encoding='utf-8')
-
-        # [SỬA] Ghi trực tiếp trong output và dùng chung mã lượt chạy khi tên file đã có.
-        destinations = [OUTPUT / name for name in filenames]
-        if any(path.exists() for path in destinations):
-            run_id = staging.name.removeprefix('.candidate-')
-            destinations = [path.with_stem(f'{path.stem}-{run_id}') for path in destinations]
-        # [THÊM] Báo file ghi lỗi và dọn các file mới của lượt chạy bị gián đoạn.
-        saved = []
-        try:
-            for name, destination in zip(filenames, destinations):
-                (staging / name).rename(destination)
-                saved.append(destination)
-        except OSError as error:
-            error.add_note(f'[ERROR] Candidate output could not be published: {destination}')
-            for path in saved:
-                try:
-                    path.unlink()
-                except OSError as cleanup_error:
-                    error.add_note(f'[ERROR] Could not remove incomplete output {path}: {cleanup_error}')
-            raise
-
-    print(summary)
-    print('Results saved:')
-    for destination in destinations:
-        print(destination)
-    # [SỬA] Trả về đường dẫn của đúng lượt chạy cho bước tính feature.
-    return destinations[0]
-
-
-def main():
-    # [SỬA] Đọc hai bảng sạch. Bước tạo cặp chạy trước khi ghép nhãn và split.
-    bib_path = INPUT / BIB_FILENAME
-    ref_path = INPUT / REF_FILENAME
-    print(f'[INPUT] {bib_path}', flush=True)
-    bibtex = pd.read_parquet(bib_path)
-    print(f'[INPUT] {ref_path}', flush=True)
-    references = pd.read_parquet(ref_path)
-
-    pairs, entries, stats = generate_candidates(bibtex, references)
-    try:
-        return save_candidate_outputs(pairs, entries, stats)
-    except OSError as error:
-        error.add_note(f'[ERROR] Could not write the candidate results under {OUTPUT}')
-        raise
-
-
-if __name__ == '__main__':
-    main()
+def write_pairs(bib,ref,entries,path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    # Derive stable types from full selected input, not a possibly all-null batch.
+    b = bib[KEY + [c for c in BIB_METADATA if c in bib]].rename(columns={c:'bib_'+c for c in BIB_METADATA})
+    r = ref[RKEY+[c for c in ['ref_title','ref_authors','ref_submission_date'] if c in ref]]
+    bs=pa.Schema.from_pandas(b,preserve_index=False); rs=pa.Schema.from_pandas(r,preserve_index=False)
+    schema=pa.schema([*bs,*[f for f in rs if f.name!='arxiv_id']])
+    count=0
+    with pq.ParquetWriter(path,schema,compression='snappy') as w:
+        for frame in pair_frames(bib,ref):
+            w.write_table(pa.Table.from_pandas(frame,schema=schema,preserve_index=False)); count+=len(frame)
+    expected=int(entries.candidate_count.sum())
+    if count!=expected: raise ValueError(f'Candidate count mismatch: {count} != {expected}')
+    return count
