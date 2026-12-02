@@ -295,9 +295,9 @@ _AAS_REFERENCE_RE = re.compile(
     r"(?:\s*\{?\\natexlab\s*\{[a-z]\}\}?)?\s*,\s*(?P<publication>.+)",
     re.IGNORECASE | re.DOTALL,
 )
-_AAS_AUTHOR = r"[^,]+,\s*(?:[A-Z][.\s-]*){1,8}"
+_AAS_AUTHOR = r"[^\s,][^,]*,\s*(?:[A-Z][.\s-]*){1,8}"
 _AAS_AUTHOR_LIST_RE = re.compile(
-    rf"{_AAS_AUTHOR}(?:,\s*(?:&\s*|and\s+)?{_AAS_AUTHOR})*(?:,\s*et\s+al\.?)?,?"
+    rf"{_AAS_AUTHOR}(?:,\s*{_AAS_AUTHOR})*(?:,\s*et\s+al\.?)?,?"
 )
 _AAS_JOURNAL_COMMAND = re.compile(r"\{?\s*\\([a-z]+)\s*(?:\{\s*\})?\s*\}?", re.I)
 _AAS_PAGES = r"[A-Za-z]?\d+(?:\s*[-\u2013\u2014]+\s*[A-Za-z]?\d+)?"
@@ -1040,7 +1040,7 @@ _CONTAINER_PREFIX = re.compile(r"^in\s+(?:proc(?:eedings)?\.?\s+(?:of\s+)?)?", r
 _CONFERENCE_VENUE = re.compile(r"\b(?:conference|conf\.|workshop|symposium|symp\.)", re.I)
 _EDITOR_PREFIX = re.compile(r"(?P<editors>.+?),\s*editors?,\s*", re.I)
 _CONTAINER_ADDRESS = re.compile(
-    rf",\s*(?P<address>[^\d,]+(?:,\s*[^\d,]+)+?),\s*(?:{_BLOCK_MONTH}\s+)?{_BLOCK_YEAR}[.\s]*$",
+    rf",\s*(?P<address>[^\d,\s][^\d,]*(?:,\s*[^\d,\s][^\d,]*)+?),\s*(?:{_BLOCK_MONTH}\s+)?{_BLOCK_YEAR}[.\s]*$",
     re.I,
 )
 _IMPRINT_END = re.compile(rf"(?P<publisher>[^.,;]+),\s*{_BLOCK_YEAR}[.\s]*$")

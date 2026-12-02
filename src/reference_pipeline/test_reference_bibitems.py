@@ -621,3 +621,29 @@ Example association code of ethics (2022), section 3.1., 2022.
         self.assertEqual(parsed["no-title"]["journal"], "Journal of Physics")
         self.assertEqual((parsed["code"]["title"], parsed["code"]["note"]),
                          ("Example association code of ethics", "section 3.1."))
+
+    def test_long_author_list_and_address_do_not_backtrack(self):
+        import time
+        from .processing.reference_parser import _AAS_AUTHOR_LIST_RE, _CONTAINER_ADDRESS
+
+        authors = ", ".join(
+            f"Author{chr(97 + i // 26)}{chr(97 + i % 26)}, A." for i in range(40)
+        )
+        raw = (
+            f"{authors}: Example long-author paper title. "
+            "In: Advances in Neural Information Processing Systems 36, "
+            "NeurIPS 2023, New Orleans, LA, USA (2023)"
+        )
+        t0 = time.perf_counter()
+        parsed = parse_reference({"raw_content": raw})
+        self.assertLess(time.perf_counter() - t0, 0.5)
+        self.assertEqual(parsed["entry_type"], "inproceedings")
+        self.assertIsNotNone(_AAS_AUTHOR_LIST_RE.fullmatch("Smith, J., & Doe, A. B."))
+        self.assertIsNotNone(_AAS_AUTHOR_LIST_RE.fullmatch("Smith, J., and Doe, A., et al."))
+
+        t0 = time.perf_counter()
+        self.assertIsNone(_CONTAINER_ADDRESS.fullmatch(", " + ", ".join(["City"] * 35) + ", nope"))
+        self.assertLess(time.perf_counter() - t0, 0.2)
+        m = _CONTAINER_ADDRESS.fullmatch(", New Orleans, LA, USA, December 2023.")
+        self.assertIsNotNone(m)
+        self.assertEqual(m["address"], "New Orleans, LA, USA")
