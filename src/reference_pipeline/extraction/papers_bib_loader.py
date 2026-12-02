@@ -18,6 +18,9 @@ ENTRY_START_RE = re.compile(
 )
 FIELD_RE = re.compile(r"([a-zA-Z][\w-]*)\s*=\s*", re.ASCII)
 SKIP_ENTRY_TYPES = {"comment", "preamble", "string"}
+NOCITE_ALL_MAX_BYTES = 512 * 1024
+NOCITE_ALL_MAX_ENTRIES = 500
+MAX_LINES_PER_ENTRY = 5000
 
 
 def _parse_group(s: str, open_idx: int) -> tuple[str, int] | None:
@@ -27,23 +30,20 @@ def _parse_group(s: str, open_idx: int) -> tuple[str, int] | None:
     opening = s[open_idx]
     closing = "}" if opening == "{" else ")"
     depth = 1
-    in_quote = False
     idx = open_idx + 1
     start = idx
+    # Quotes inside an explicitly braced field are literal text.
     while idx < len(s):
         ch = s[idx]
         if ch == "\\":
             idx += 2
             continue
-        if ch == '"':
-            in_quote = not in_quote
-        elif not in_quote:
-            if ch == opening:
-                depth += 1
-            elif ch == closing:
-                depth -= 1
-                if depth == 0:
-                    return s[start:idx], idx + 1
+        if ch == opening:
+            depth += 1
+        elif ch == closing:
+            depth -= 1
+            if depth == 0:
+                return s[start:idx], idx + 1
         idx += 1
     return None
 
@@ -65,13 +65,19 @@ def _read_value(text: str, pos: int) -> tuple[str, int]:
         elif text[pos] == '"':
             start = pos + 1
             pos += 1
+            braces = 0
             while pos < n:
-                if text[pos] == "\\":
+                ch = text[pos]
+                if ch == "\\":
                     pos += 2
-                elif text[pos] == '"':
+                    continue
+                if ch == '"' and not braces:
                     break
-                else:
-                    pos += 1
+                if ch == "{":
+                    braces += 1
+                elif ch == "}" and braces:
+                    braces -= 1
+                pos += 1
             segment = text[start:pos]
             pos = min(pos + 1, n)
         else:
@@ -122,59 +128,206 @@ def _parse_fields(body: str) -> dict[str, Any]:
     return fields
 
 
+def count_bib_entries_up_to(paths: list[Path], limit: int) -> int:
+    """Stream `.bib` files and count non-metadata entries, stopping once `count > limit`."""
+    count = 0
+    for path in paths:
+        with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
+            for line in handle:
+                m = ENTRY_START_RE.match(line)
+                if m is None:
+                    continue
+                if m.group("entry_type").lower() in SKIP_ENTRY_TYPES:
+                    continue
+                count += 1
+                if count > limit:
+                    return count
+    return count
+
+
+def _find_closing_delimiter(
+    text: str,
+    start_idx: int,
+    opening: str,
+    closing: str,
+    depth: int,
+    in_quote: bool,
+    braces: int,
+) -> tuple[int | None, int, bool, int]:
+    """Scan an entry body while keeping field delimiters separate from the entry delimiter."""
+    idx = start_idx
+    while idx < len(text):
+        ch = text[idx]
+        if ch == "\\":
+            idx += 2
+            continue
+        if ch == '"' and not braces:
+            in_quote = not in_quote
+        elif ch == "{":
+            braces += 1
+        elif ch == "}" and braces:
+            braces -= 1
+        elif not in_quote and not braces:
+            if ch == "%":
+                end_of_comment = text.find("\n", idx)
+                if end_of_comment < 0:
+                    break
+                idx = end_of_comment
+            elif ch == opening:
+                depth += 1
+            elif ch == closing:
+                depth -= 1
+                if depth == 0:
+                    return idx, 0, in_quote, braces
+        idx += 1
+    return None, depth, in_quote, braces
+
+
 def iter_papers_bib_file(
-    path: Path, *, citation_keys: set[str] | None = None,
+    path: Path,
+    *,
+    citation_keys: set[str] | None = None,
+    stats: dict[str, int] | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """Yield BibTeX records with nested-brace field values and provenance."""
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
-    cursor = 0
-    while True:
-        m = ENTRY_START_RE.search(text, cursor)
-        if m is None:
-            break
-        parsed = _parse_group(text, m.end() - 1)
-        if parsed is None:
-            cursor = m.end()
-            continue
-        body, cursor = parsed
-        entry_type = m.group("entry_type").lower()
-        if entry_type in SKIP_ENTRY_TYPES:
-            continue
-        citation_key = body.split(",", 1)[0].strip()
-        if not citation_key or "," not in body:
-            continue
-        # [THÊM] Bỏ qua field ngoài tập key cần audit sau khi đã xác định ranh giới entry.
-        if citation_keys is not None and citation_key not in citation_keys:
-            continue
-        fields = _parse_fields(body)
-        authors_text = fields.pop("author", "")
-        authors = [a.strip() for a in re.split(r"\s+and\s+", authors_text, flags=re.I) if a.strip()]
-        raw_year = fields.pop("year", "")
-        ym = re.search(r"\b(?:18|19|20)\d{2}\b", raw_year)
-        entry: dict[str, Any] = dict(fields)
-        if authors_text:
-            entry["author_text"] = authors_text
-            entry["authors"] = authors
-        if ym:
-            entry["year"] = int(ym.group())
-        if entry.get("eprint") and str(entry.get("archiveprefix", "")).lower() == "arxiv":
-            entry.setdefault("arxiv_id", entry["eprint"])
-        entry.update({
-            "citation_key": citation_key,
-            "entry_type": entry_type,
-            "source_file": str(path),
-            # [SỬA] Giữ nội dung BibTeX từ @ tới dấu đóng, bỏ ký tự bọc bên ngoài.
-            "raw_content": text[m.start("header"):cursor],
-        })
-        yield entry
+    """Stream BibTeX records with nested-brace field values, fast-skipping uncited entries."""
+    wanted_folded = {k.casefold() for k in citation_keys} if citation_keys is not None else None
+    if stats is not None:
+        stats.setdefault("entries_seen", 0)
+        stats.setdefault("entries_kept", 0)
+        stats.setdefault("entries_skipped_uncited", 0)
+        stats.setdefault("entries_malformed", 0)
+
+    with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
+        pending_line: str | None = None
+
+        def next_line() -> str | None:
+            nonlocal pending_line
+            if pending_line is not None:
+                line_val = pending_line
+                pending_line = None
+                return line_val
+            return handle.readline() or None
+
+        while True:
+            line = next_line()
+            if line is None:
+                break
+            m = ENTRY_START_RE.match(line)
+            if m is None:
+                continue
+            entry_type = m.group("entry_type").lower()
+            if entry_type in SKIP_ENTRY_TYPES:
+                continue
+
+            header_chunk = line[m.start("header"):]
+            open_offset = m.end() - 1 - m.start("header")
+            opening = header_chunk[open_offset]
+            closing = "}" if opening == "{" else ")"
+
+            abandoned = False
+            header_lines = 1
+            while "," not in header_chunk[open_offset + 1:] and closing not in header_chunk[open_offset + 1:]:
+                if header_lines >= MAX_LINES_PER_ENTRY:
+                    abandoned = True
+                    break
+                nxt = next_line()
+                if nxt is None:
+                    abandoned = True
+                    break
+                if ENTRY_START_RE.match(nxt) is not None:
+                    pending_line = nxt
+                    abandoned = True
+                    break
+                header_chunk += nxt
+                header_lines += 1
+            if abandoned:
+                continue
+
+            after_open = header_chunk[open_offset + 1:]
+            comma_rel = after_open.find(",")
+            close_rel = after_open.find(closing)
+            if comma_rel < 0 or (0 <= close_rel < comma_rel):
+                continue
+            raw_key = after_open[:comma_rel]
+            if "%" in raw_key:
+                raw_key = raw_key.split("%", 1)[0]
+            citation_key = raw_key.strip()
+            if not citation_key:
+                continue
+
+            if stats is not None:
+                stats["entries_seen"] += 1
+
+            if wanted_folded is not None and citation_key.casefold() not in wanted_folded:
+                if stats is not None:
+                    stats["entries_skipped_uncited"] += 1
+                continue
+
+            chunks = [header_chunk]
+            close_in_chunk, depth, in_quote, braces = _find_closing_delimiter(
+                header_chunk, open_offset + 1, opening, closing, depth=1, in_quote=False, braces=0,
+            )
+            entry_lines = header_lines
+            while close_in_chunk is None and entry_lines < MAX_LINES_PER_ENTRY:
+                nxt = next_line()
+                if nxt is None:
+                    break
+                # Recover at the next header if the previous entry never closed.
+                if ENTRY_START_RE.match(nxt):
+                    pending_line = nxt
+                    break
+                chunks.append(nxt)
+                entry_lines += 1
+                close_in_chunk, depth, in_quote, braces = _find_closing_delimiter(
+                    nxt, 0, opening, closing, depth=depth, in_quote=in_quote, braces=braces,
+                )
+
+            if close_in_chunk is None:
+                if stats is not None:
+                    stats["entries_malformed"] += 1
+                continue
+
+            if len(chunks) == 1:
+                close_pos = close_in_chunk
+            else:
+                close_pos = sum(len(c) for c in chunks[:-1]) + close_in_chunk
+            raw_entry = "".join(chunks)
+            body = raw_entry[open_offset + 1:close_pos]
+            raw_content = raw_entry[:close_pos + 1]
+
+            fields = _parse_fields(body)
+            authors_text = fields.pop("author", "")
+            authors = [a.strip() for a in re.split(r"\s+and\s+", authors_text, flags=re.I) if a.strip()]
+            raw_year = fields.pop("year", "")
+            ym = re.search(r"\b(?:18|19|20)\d{2}\b", raw_year)
+            entry: dict[str, Any] = dict(fields)
+            if authors_text:
+                entry["author_text"] = authors_text
+                entry["authors"] = authors
+            if ym:
+                entry["year"] = int(ym.group())
+            if entry.get("eprint") and str(entry.get("archiveprefix", "")).lower() == "arxiv":
+                entry.setdefault("arxiv_id", entry["eprint"])
+            entry.update({
+                "citation_key": citation_key,
+                "entry_type": entry_type,
+                "source_file": str(path),
+                "raw_content": raw_content,
+            })
+            if stats is not None:
+                stats["entries_kept"] += 1
+            yield entry
 
 
 # [SỬA] Giữ API đọc toàn bộ; audit có thể dừng ngay ở entry đầu tiên.
 def parse_papers_bib_file(
-    path: Path, *, citation_keys: set[str] | None = None,
+    path: Path,
+    *,
+    citation_keys: set[str] | None = None,
+    stats: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Parse all selected records from a BibTeX source file."""
-    return list(iter_papers_bib_file(path, citation_keys=citation_keys))
+    return list(iter_papers_bib_file(path, citation_keys=citation_keys, stats=stats))
 
 
 def _paper_variants(paper: str) -> list[str]:

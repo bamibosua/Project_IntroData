@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from tempfile import mkdtemp
 
 
 PAPERS_WITH_REF = "papers_with_ref"
@@ -12,6 +13,39 @@ PAPER_OUTPUT_GROUPS = (PAPERS_WITH_REF, PAPERS_WITHOUT_REF)
 EMPTY_MERGED_TEX = "empty_merged_tex"
 MANUAL_REFERENCES = "manual_references"
 NO_REF_GROUPS = (EMPTY_MERGED_TEX, MANUAL_REFERENCES)
+
+
+# Operational reports stay next to the export so only deliverables live inside it.
+REFERENCE_AUXILIARY_REPORTS = (
+    "reference_processing_summary.json",
+    "reference_field_errors.jsonl",
+    "reference_field_errors.json",
+    "no_reference_paper_ids.json",
+)
+
+
+def reference_reports_dir(output: Path) -> Path:
+    return output.with_name(f"{output.name}_reports")
+
+
+def move_legacy_reference_reports(output: Path) -> None:
+    """Move earlier root reports to the sibling report directory."""
+    existing = [output / name for name in REFERENCE_AUXILIARY_REPORTS if (output / name).is_file()]
+    if not existing:
+        return
+    reports = reference_reports_dir(output)
+    if reports.resolve() != reports or any(file.resolve() != file for file in existing):
+        raise ValueError(f"Expected regular paths for reference reports under {output.parent}")
+    reports.mkdir(parents=True, exist_ok=True)
+    archive = None
+    for file in existing:
+        destination = reports / file.name
+        if destination.exists():
+            # Preserve both snapshots when a previous sidecar already exists.
+            if archive is None:
+                archive = Path(mkdtemp(prefix="legacy-", dir=reports))
+            destination = archive / file.name
+        file.rename(destination)
 
 
 def paper_output_paths(root: Path, paper: str) -> tuple[Path, ...]:

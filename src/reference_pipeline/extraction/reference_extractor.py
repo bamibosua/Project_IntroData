@@ -14,6 +14,12 @@ EXPLICIT_KEY_RE = re.compile(
     flags=re.MULTILINE,
 )
 
+# [THÊM] Nhận \bibitem{} trong khối danh mục, kể cả khi có nhãn tùy chọn.
+UNKEYED_BIBITEM_RE = re.compile(r"\\bibitem\s*(?:\[[^\]]*\]\s*)?\{\s*\}")
+THEBIBLIOGRAPHY_RE = re.compile(
+    r"\\begin\s*\{thebibliography\}(?P<body>.*?)\\end\s*\{thebibliography\}", re.DOTALL
+)
+
 # 2. Regex cho \harvarditem[abbrv]{full}{year}{key}
 HARVARD_RE = re.compile(
     r"\\harvarditem\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\}\s*\{[^{}]*\}\s*\{(?P<key>[^{}]+)\}",
@@ -32,18 +38,54 @@ BIBTEX_ENTRY_RE = re.compile(
     flags=re.IGNORECASE | re.MULTILINE,
 )
 
-# 5. Regex nhận diện tiêu đề phần Reference / Bibliography (mọi biến thể)
+# Match standalone bibliography headings. A macro argument such as \bibliography{reference}
+# or a chapter about reference frames must not open a free-text bibliography.
+_REFERENCE_LABELS = r"(?:references?(?: and notes)?|bibliography|works cited|literature cited|reference list)"
+# Allow common visual formatting around a standalone heading, including stacked font switches.
+_REFERENCE_COMMAND = r"(?:chapter|[A-Za-z]*section(?:star)?|paragraph|textbf|textsc|centerline|centering)"
+_REFERENCE_FONT = r"(?:\\(?:normalfont|bfseries|bf|large|Large|LARGE|huge|Huge)\b[ \t]*)*"
 REF_HEADING_RE = re.compile(
-    r"(?:"
-    r"\\(?:section|chapter|paragraph|subsection)\*?\s*\{[^}]*(?:refer|bibliograph)[^}]*\}|"
-    r"\\references?\b(?!\s*\{)|"
-    r"\\bibliographytitle\b|"
-    # [SỬA] Bắt từ ngoặc của heading để search không dò lại khoảng trắng đứng trước.
-    r"\{(?:\s*\\bf|\s*\\large|\s*\\bfseries)?\s*(?:REFERENCES?|BIBLIOGRAPHY)\s*\}|"
-    r"\\(?:centerline|textbf|noindent|textsc|large|huge)\s*\{[^}]*(?:references?|bibliography)[^}]*\}"
-    r")",
-    flags=re.IGNORECASE,
+    r"^[ \t]*(?:\\(?:noindent|centering|bigskip|medskip|smallskip|par)\b[ \t]*)*"
+    rf"(?:(?:(?:\\{_REFERENCE_COMMAND}\*?(?:\[[^\]\n]*\])?[ \t]*)?\{{)"
+    r"[ \t]*(?:\\texorpdfstring\s*\{\s*\\(?:textbf|textsc)\s*\{)?"
+    rf"{_REFERENCE_FONT}(?P<wrapped>{_REFERENCE_LABELS}|(?:[\w.-]+[ \t]+){{1,3}}bibliography)[ \t]*:?[ \t]*\}}"
+    rf"(?:\s*\}}\s*\{{\s*{_REFERENCE_LABELS}\s*\}}\s*\}})?"
+    r"(?=[ \t]*(?:$|\\(?:label|medskip|bigskip|smallskip|par)\b|\\\\))"
+    r"|\\begin\s*\{references\*?\}"
+    rf"|(?P<plain>{_REFERENCE_LABELS})[ \t]*:?[ \t]*$"
+    r"|\\(?:references?|bibliographytitle)[ \t]*$)",
+    re.IGNORECASE | re.MULTILINE,
 )
+_REFERENCE_SECTION_END = re.compile(
+    r"^[ \t]*(?:\\(?:clearpage|newpage)\b[ \t]*)?\\(?:chapter|[A-Za-z]*section(?:star)?|paragraph|"
+    r"appendix(?:Divider|Section(?:First)?)?|bibliography|printbibliography|end\s*\{(?:document|references\*?)\}|"
+    r"begin\s*\{(?:IEEEbiography(?:nophoto)?|biograph(?:y|ies))\})(?=\*|\s|\{|$)"
+    r"|^[ \t]*\\(?:textbf|textsc|centerline)\s*\{[^{}\n]*"
+    r"(?:supplementary materials?|supplementary information|appendix|acknowledg(?:e)?ments?)\}\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_AUTHOR_BIOGRAPHY = re.compile(
+    r"\\begin\s*\{(?P<env>IEEEbiography(?:nophoto)?|biograph(?:y|ies))\}"
+    r".*?\\end\s*\{(?P=env)\}", re.IGNORECASE | re.DOTALL,
+)
+_BIBLIOGRAPHIC_DETAIL = re.compile(
+    r"\b10\.\d{4,9}/\S+|\barXiv\s*:\s*(?:\d{4}\.\d{4,5}|[\w.-]+/\d{7})"
+    r"|\b(?:vol|pp|no)\.?\s*\d+|\b\d{1,5}\s*\(\d{1,4}\)"
+    r"|\b\d+\s*[-\u2013\u2014]+\s*\d+\s*\((?:18|19|20)\d{2}\)"
+    r"|\b(?:18|19|20)\d{2}\b[^\n]{0,35}\d+\s*[-\u2013\u2014]+\s*\d+"
+    r"|\b\d+(?:\s*\(\d+\))?\s*[,;:]?\s*\(?\b(?:18|19|20)\d{2}\b"
+    r"|https?://[^\s{}]+",
+    re.IGNORECASE,
+)
+
+
+def iter_reference_sections(text: str):
+    for head in REF_HEADING_RE.finditer(text):
+        next_section = _REFERENCE_SECTION_END.search(text, head.end())
+        next_bibliography = REF_HEADING_RE.search(text, head.end())
+        end = min((boundary.start() for boundary in (next_section, next_bibliography) if boundary), default=len(text))
+        yield head, text[head.end():end]
+
 
 # 6. Regex nhận diện môi trường danh sách (list environments)
 LIST_ENV_RE = re.compile(
@@ -51,7 +93,7 @@ LIST_ENV_RE = re.compile(
     flags=re.DOTALL | re.IGNORECASE,
 )
 
-ITEM_RE = re.compile(r"\\item(?:\s*\[(?P<label>[^\]]*)\])?", flags=re.MULTILINE)
+ITEM_RE = re.compile(r"\\item\b(?:\s*\[(?P<label>(?:\{[^{}]*\}|[^\]{}])*)\])?", flags=re.MULTILINE)
 
 
 # [THÊM] BibLaTeX/Biber lưu entry và metadata bằng các lệnh TeX riêng.
@@ -75,13 +117,44 @@ BIBLATEX_FIELD_ALIASES = {
 }
 
 
-def remove_latex_comments(text: str) -> str:
+# INSPIRE puts DOI and arXiv metadata in dedicated comments inside bibitems.
+# Preserve just these values when extracting references from an active bibliography.
+_BIB_METADATA_COMMENT_RE = re.compile(
+    r"^[ \t]*%[ \t]*(?:"
+    r"(?P<doi>doi\s*:\s*10\.\d{4,9}/[-._;()/:A-Z0-9]+)"
+    r"|\[\s*(?P<arxiv>arxiv\s*:\s*(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7})(?:v\d+)?)"
+    r"(?=\s*\[|\s*\]))",
+    re.IGNORECASE,
+)
+_BIB_BOUNDARY_RE = re.compile(r"\\(begin|end)\s*\{thebibliography\}")
+_LATEX_COMMENT_START = re.compile(r"(?<!\\)(?:\\\\)*%")
+_LITERAL_URL_ARGUMENT = re.compile(r"\\(?:url|nolinkurl|href|path)\s*\{https?://[^{}\n]*\}", re.I)
+_URL_PERCENT_ESCAPE = re.compile(r"%[0-9a-f]{2}", re.I)
+
+
+def remove_latex_comments(text: str, *, keep_bib_metadata: bool = False) -> str:
     """Remove unescaped % comments while preserving escaped \\%."""
     cleaned_lines = []
+    bibliography_active = False
     for line in text.splitlines():
-        match = re.search(r"(?<!\\)(?:\\\\)*%", line)
+        match = _LATEX_COMMENT_START.search(line)
+        if match and _URL_PERCENT_ESCAPE.match(line, match.end() - 1):
+            # A literal URL argument can contain %20 and similar encoded bytes.
+            # A real TeX comment after the closing brace still ends the line.
+            spans = [url.span() for url in _LITERAL_URL_ARGUMENT.finditer(line)]
+            match = next((
+                marker for marker in _LATEX_COMMENT_START.finditer(line, match.start())
+                if not (
+                    _URL_PERCENT_ESCAPE.match(line, marker.end() - 1)
+                    and any(start <= marker.start() < end for start, end in spans)
+                )
+            ), None)
         if match:
-            line = line[:match.start()]
+            metadata = _BIB_METADATA_COMMENT_RE.match(line) if bibliography_active else None
+            line = (metadata["doi"] or metadata["arxiv"]) if metadata else line[:match.start()]
+        if keep_bib_metadata:
+            for boundary in _BIB_BOUNDARY_RE.finditer(line):
+                bibliography_active = boundary[1] == "begin"
         cleaned_lines.append(line)
     return "\n".join(cleaned_lines)
 
@@ -286,28 +359,86 @@ def _generate_key_from_text(author_part: str, content: str, fallback_idx: int) -
     return f"ref_{fallback_idx}"
 
 
+def find_unkeyed_bibitems(text: str) -> list[tuple[re.Match[str], int]]:
+    """Find empty-key bibitems and their enclosing bibliography end offsets."""
+    if not UNKEYED_BIBITEM_RE.search(text):
+        return []
+    return [
+        (match, block.end("body"))
+        for block in THEBIBLIOGRAPHY_RE.finditer(text)
+        for match in UNKEYED_BIBITEM_RE.finditer(text, block.start("body"), block.end("body"))
+    ]
+
+
+def _literal_tex_aliases(text: str, target: str, definers: set[str]) -> set[str]:
+    """Read aliases whose complete replacement is a single TeX command."""
+    commands = "|".join(sorted(map(re.escape, definers)))
+    literal = re.escape("\\" + target)
+    pattern = re.compile(
+        rf"\\let\s*\\(?P<let>[A-Za-z]+)\s*=?\s*{literal}(?![A-Za-z])"
+        rf"|\\def\s*\\(?P<definition>[A-Za-z]+)\s*\{{\s*{literal}\s*\}}"
+        rf"|\\(?:{commands})(?![A-Za-z])\s*(?:\{{\s*)?\\(?P<command>[A-Za-z]+)"
+        rf"\s*\}}?\s*\{{\s*{literal}\s*\}}",
+    )
+    return {next(name for name in match.groups() if name) for match in pattern.finditer(text)}
+
+
+def _expand_bibitem_aliases(text: str) -> str:
+    # Read literal definitions only. Expand a known alias inside the bibliography.
+    bibliography = THEBIBLIOGRAPHY_RE.search(text)
+    if bibliography is None:
+        return text
+    preamble = text[:bibliography.start()]
+    if r"\bibitem" not in preamble:
+        return text
+    definers = {"newcommand", "renewcommand", "providecommand"}
+    definers.update(_literal_tex_aliases(preamble, "newcommand", definers))
+    aliases = _literal_tex_aliases(preamble, "bibitem", definers)
+    if not aliases:
+        return text
+    item = re.compile(r"\\(?:" + "|".join(sorted(map(re.escape, aliases))) + r")(?![A-Za-z])(?=\s*[\[{])")
+    return THEBIBLIOGRAPHY_RE.sub(lambda block: item.sub(lambda _: r"\bibitem", block[0]), text)
+
+
 def _extract_explicit_macro(text: str, source_file: str) -> list[dict[str, Any]]:
     """Trích xuất các lệnh có citation key tường minh: \\bibitem, \\reference{key}, \\refitem, \\harvarditem."""
-    matches = list(EXPLICIT_KEY_RE.finditer(text))
+    # [SỬA] Dùng cả mục không có key làm ranh giới, kể cả với danh mục trộn hai kiểu.
+    unkeyed_items = find_unkeyed_bibitems(text)
+    unkeyed_ends = {match.start(): end for match, end in unkeyed_items}
+    matches = [match for match in EXPLICIT_KEY_RE.finditer(text) if match.start() not in unkeyed_ends]
     harvard_matches = list(HARVARD_RE.finditer(text))
-
-    all_matches = sorted(matches + harvard_matches, key=lambda m: m.start())
+    all_matches = sorted(
+        matches + harvard_matches + [match for match, _ in unkeyed_items],
+        key=lambda match: match.start(),
+    )
     if not all_matches:
         return []
 
     results: list[dict[str, Any]] = []
     for i, match in enumerate(all_matches):
-        key = match.group("key").strip()
         end = all_matches[i + 1].start() if i + 1 < len(all_matches) else len(text)
+        if match.start() in unkeyed_ends:
+            end = min(end, unkeyed_ends[match.start()])
+            raw = text[match.end():end].strip()
+            if raw:
+                # [THÊM] Giữ nội dung viết tay và sinh key ổn định khi tác giả để trống.
+                from .manual_reference_extractor import build_manual_reference
+
+                results.append(build_manual_reference(raw, None, source_file))
+            continue
+        key = match.group("key").strip()
         closing = text.find(r"\end{thebibliography}", match.end(), end)
         if closing != -1:
             end = closing
         raw = text[match.end():end].strip()
-        results.append({
+        result = {
             "citation_key": key,
             "raw_content": raw,
             "source_file": source_file,
-        })
+        }
+        if label := match.groupdict().get("label"):
+            result["citation_label"] = label
+        results.append(result)
     return results
 
 
@@ -346,59 +477,34 @@ def _extract_embedded_bibtex(text: str, source_file: str) -> list[dict[str, Any]
 
 
 def _extract_list_environments(text: str, source_file: str) -> list[dict[str, Any]]:
-    """
-    Trích xuất từ các môi trường danh sách:
-    \\begin{enumerate}, \\begin{description}, \\begin{itemize}, \\begin{list}
-    khi chúng chứa references (sau heading hoặc ở cuối tài liệu).
-    """
-    # Tìm vùng sau Reference heading
-    m_head = REF_HEADING_RE.search(text)
-    search_zone = text[m_head.end():] if m_head else text
-
-    # Tìm các môi trường list
-    for m_list in LIST_ENV_RE.finditer(search_zone):
-        body = m_list.group(2)
+    """Read generic lists only within a bibliography section."""
+    explicit_envs = {"thebibliography", "references", "biblist"}
+    explicit_lists = [m for m in LIST_ENV_RE.finditer(text) if m[1].lower() in explicit_envs]
+    # Read every list in annotated bibliographies, including lists separated by prose.
+    scoped_lists = [
+        m for _, block in iter_reference_sections(text)
+        for m in LIST_ENV_RE.finditer(block) if m[1].lower() not in explicit_envs
+    ]
+    results: list[dict[str, Any]] = []
+    for m_list in explicit_lists + scoped_lists:
+        body = m_list[2]
         matches = list(ITEM_RE.finditer(body))
-        if not matches:
+        if m_list[1].lower() not in explicit_envs and not _BIBLIOGRAPHIC_DETAIL.search(body):
             continue
-
-        # Kiểm tra xem danh sách này có phải là danh sách tài liệu tham khảo không:
-        # Ít nhất 2 mục, có chứa các năm 19xx hoặc 20xx hoặc từ viết tắt journal
-        has_years = len(re.findall(r"\b(?:19|20)\d{2}\b", body))
-        if has_years < min(2, len(matches)):
-            # Không phải references list (có thể là danh sách bình thường trong bài)
-            if not m_head:
-                continue
-
-        results: list[dict[str, Any]] = []
         for i, match in enumerate(matches):
             label = (match.group("label") or "").strip()
             end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
             raw = body[match.end():end].strip()
-            if not raw and not label:
+            # The list is inside a bounded reference region. Preserve every
+            # nonempty item, including entries which omit several fields.
+            if not raw:
                 continue
-
-            full_content = f"{label} {raw}".strip() if label else raw
-
-            # Sinh key
-            key = _generate_key_from_text(label, raw, i + 1)
-
-            entry_dict: dict[str, Any] = {
-                "citation_key": key,
-                "raw_content": full_content,
+            results.append({
+                "citation_key": _generate_key_from_text(label, raw, len(results) + 1),
+                "raw_content": raw,
                 "source_file": source_file,
-            }
-
-            # Nếu label là tác giả (dài > 3 ký tự, không phải số đơn thuần)
-            if label and not re.match(r"^\d+$|^\[\d+\]$", label):
-                entry_dict["author_hint"] = label
-
-            results.append(entry_dict)
-
-        if results:
-            return results
-
-    return []
+            })
+    return results
 
 
 def _extract_aas_references(text: str, source_file: str) -> list[dict[str, Any]]:
@@ -424,42 +530,69 @@ def _extract_aas_references(text: str, source_file: str) -> list[dict[str, Any]]
 
 
 def _extract_section_references(text: str, source_file: str) -> list[dict[str, Any]]:
-    """Trích xuất danh sách tài liệu từ \\section*{References} hoặc các Heading tương đương khi không dùng list env."""
-    m_sec = REF_HEADING_RE.search(text)
-    if not m_sec:
-        return []
-
-    sec_content = text[m_sec.end():]
-    m_stop = re.search(r"\\(?:section|chapter|appendix)\b|\\end\{document\}", sec_content, re.I)
-    if m_stop:
-        sec_content = sec_content[:m_stop.start()]
-
-    cleaned = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{[^{}]*\})?", " ", sec_content)
-    cleaned = cleaned.strip()
-
-    entries: list[str] = []
-
-    # Cách 1: Danh sách đánh số [1], [2] hoặc 1., 2.
-    numbered_splits = re.split(r"(?:^|\n)\s*(?:\[\s*\d+\s*\]|\d+\.|\(\s*\d+\s*\))\s+", cleaned)
-    if len(numbered_splits) >= 3:
-        entries = [e.strip() for e in numbered_splits if len(e.strip()) > 15]
-
-    # Cách 2: Phân tách bằng \\ hoặc dòng trống đôi
-    if not entries:
-        raw_splits = [p.strip() for p in re.split(r"\\{2,}|\n\s*\n+", sec_content) if len(p.strip()) > 20]
-        cand_entries = [p for p in raw_splits if re.search(r"\b(19|20)\d{2}\b", p)]
-        if len(cand_entries) >= 2:
-            entries = cand_entries
-
+    """Read numbered entries in bounded sections, keeping the original LaTeX punctuation."""
+    label = re.compile(r"^[ \t]*(?:\\noindent[ \t]*)?(?:\[\s*\d+\s*\]|\d+\.|\(\s*\d+\s*\))[ \t]+", re.M)
     results = []
-    for idx, e in enumerate(entries, 1):
-        key = _generate_key_from_text("", e, idx)
-        results.append({
-            "citation_key": key,
-            "raw_content": e,
-            "source_file": source_file,
-        })
+    for _, section in iter_reference_sections(text):
+        labels = list(label.finditer(section))
+        for i, start in enumerate(labels):
+            stop = labels[i + 1].start() if i + 1 < len(labels) else len(section)
+            raw = section[start.end():stop].strip()
+            if not _BIBLIOGRAPHIC_DETAIL.search(raw):
+                continue
+            results.append({
+                "citation_key": _generate_key_from_text("", raw, len(results) + 1),
+                "raw_content": raw,
+                "source_file": source_file,
+            })
     return results
+
+
+_ACCENT_ALIAS_DEFINITION = re.compile(
+    r"\\(?:def\s*\\(?P<def_name>[A-Za-z]+)|"
+    r"(?:newcommand|renewcommand|providecommand)\s*\{\s*\\(?P<new_name>[A-Za-z]+)\s*\})\s*(?=\{)"
+)
+_ACCENT_ALIAS_BODY = re.compile(
+    r"""\\(?:['\x60"^~=\.]|[cv](?=\s|\{))\s*(?:\{(?:\\[ij]|[A-Za-z])\}|\\[ij]|[A-Za-z])"""
+)
+
+
+def _read_accent_aliases(text: str) -> dict[str, str]:
+    # Handle only zero-argument aliases for one accented letter. Do not evaluate TeX.
+    aliases = {}
+    for match in _ACCENT_ALIAS_DEFINITION.finditer(text):
+        value, _ = read_balanced_group(text, match.end())
+        if value and _ACCENT_ALIAS_BODY.fullmatch(value.strip()):
+            aliases[match["def_name"] or match["new_name"]] = value.strip()
+    return aliases
+
+
+_BIB_MACRO_DECL = re.compile(
+    r"\\(?:newcommand|renewcommand|providecommand)\s*\{\s*\\(?P<name>[A-Za-z]+)\s*\}"
+    r"\s*\[(?P<arity>[13])\]\s*(?=\{)"
+)
+_BIB_JOURNAL_TEMPLATE = re.compile(
+    r"\\(?:it|em)\s+(?P<journal>[^\\#]+?)\s+\\(?:bf|bfseries)\s*(?P<section>[A-Z]?)#1\s*"
+    r"(?:\((?P<first>19|20)?#3\)\s*#2|#2\s*\((?P<last>19|20)?#3\))"
+)
+_BIB_ARCHIVE_TEMPLATE = re.compile(r"\\tt\s+([a-z][a-z.-]*)/#1")
+
+
+def _read_bibliography_macros(preamble: str) -> dict[str, dict]:
+    # Interpret only literal journal/volume/page/year and archive/id templates.
+    # Arguments are checked when a bibitem uses the macro.
+    templates = {}
+    for declaration in _BIB_MACRO_DECL.finditer(preamble):
+        value, _ = read_balanced_group(preamble, declaration.end())
+        if not value:
+            continue
+        flat = " ".join(value.replace("{", "").replace("}", "").split())
+        if declaration["arity"] == "3" and (match := _BIB_JOURNAL_TEMPLATE.fullmatch(flat)):
+            journal = " ".join(filter(None, (match["journal"].strip(), match["section"])))
+            templates[declaration["name"]] = {"journal": journal, "century": match["first"] or match["last"] or ""}
+        elif declaration["arity"] == "1" and (archive := _BIB_ARCHIVE_TEMPLATE.fullmatch(flat)):
+            templates[declaration["name"]] = {"archive": archive[1]}
+    return templates
 
 
 def extract_bibitems(tex_path: str | Path) -> list[dict[str, Any]]:
@@ -476,13 +609,30 @@ def extract_bibitems(tex_path: str | Path) -> list[dict[str, Any]]:
     text = tex_path.read_text(encoding="utf-8-sig", errors="replace")
     is_bbl = tex_path.suffix.lower() == ".bbl"
     # [THÊM] BibLaTeX dùng entry có cấu trúc để lưu các trường của reference.
-    if is_bbl and (biblatex_refs := _extract_biblatex(text, str(tex_path))):
+    embedded_biblatex = bool(re.search(r"(?m)^[ \t]*\\datalist(?:\[|\{)", text))
+    if (is_bbl or embedded_biblatex) and (biblatex_refs := _extract_biblatex(text, str(tex_path))):
         return biblatex_refs
-    text = remove_latex_comments(text)
+    text = remove_latex_comments(text, keep_bib_metadata=True)
+    # Keep line numbers stable while excluding the author's bio and its publication years.
+    text = _AUTHOR_BIOGRAPHY.sub(lambda m: "\n" * m[0].count("\n"), text)
 
     # 1. Explicit macro
-    explicit_refs = _extract_explicit_macro(text, str(tex_path))
+    explicit_refs = _extract_explicit_macro(_expand_bibitem_aliases(text), str(tex_path))
     if explicit_refs:
+        preamble = text.split(r"\begin{document}", 1)[0]
+        aliases = _read_accent_aliases(preamble)
+        macros = _read_bibliography_macros(preamble)
+        # Detect AAS bibliography wrappers before stripping the journal macros.
+        aas_bibliography = is_bbl and bool(re.search(
+            r"\\(?:providecommand|newcommand|renewcommand)\s*\{\s*\\dodoi\s*\}", preamble,
+        ))
+        for ref in explicit_refs:
+            if aas_bibliography:
+                ref["aas_bibliography"] = True
+            if aliases:
+                ref["accent_aliases"] = aliases
+            if macros:
+                ref["bibliography_macros"] = macros
         return explicit_refs
 
     # 2. amsrefs

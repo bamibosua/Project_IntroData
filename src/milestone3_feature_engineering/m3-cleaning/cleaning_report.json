@@ -1,0 +1,613 @@
+{
+  "run_status": "completed_with_quality_findings",
+  "error": null,
+  "created_at_utc": "2026-11-24T13:46:56.809105+00:00",
+  "wall_seconds": 471.74,
+  "resolved_inputs": {
+    "papers_root": "D:\\Year_3\\IntroduceToDataScience\\project\\Project_IntroData\\data\\output\\papers",
+    "ownership_csv": "D:\\Year_3\\IntroduceToDataScience\\project\\Project_IntroData\\data\\input\\id_ownership.csv",
+    "bibtex_source": "D:\\Year_3\\IntroduceToDataScience\\project\\Project_IntroData\\src\\reference_output\\reference_output",
+    "fulltext_source": "D:\\Year_3\\IntroduceToDataScience\\project\\Project_IntroData\\src\\dedup_fulltext\\dedup_fulltext",
+    "predictions_parquet": null
+  },
+  "configuration": {
+    "inputs": {
+      "papers_root": "../../data/output/papers",
+      "ownership_csv": "../../data/input/id_ownership.csv",
+      "bibtex_source": "../reference_output/reference_output",
+      "fulltext_source": "../dedup_fulltext/dedup_fulltext",
+      "predictions_parquet": null
+    },
+    "output_dir": "data/m3-cleaning",
+    "options": {
+      "export_fulltext": true,
+      "exclude_incomplete_references": true,
+      "batch_rows": 20000,
+      "shard_rows": 200000,
+      "compression": "zstd",
+      "limit_publications": null,
+      "issue_examples_per_code": 5
+    }
+  },
+  "assigned_publications": 20000,
+  "table_rows": {
+    "papers": 20000,
+    "references": 342107,
+    "bibtex": 127676,
+    "elements": 9499358,
+    "hierarchy": 12046434
+  },
+  "counts": {
+    "m1_status_ok": 18185,
+    "references_without_arxiv_filtered": 360673,
+    "reference_duplicate_rows": 132,
+    "m1_status_empty_refs": 1747,
+    "m1_status_count_mismatch": 56,
+    "m1_status_not_in_s2": 12,
+    "bibtex_duplicate_key_rows": 1798,
+    "hierarchy_missing_id": 0,
+    "hierarchy_missing_parent": 0
+  },
+  "quality_issue_counts": {
+    "reference_field_conflict": 131,
+    "incomplete_references": 56,
+    "m2_collision_flag": 1572,
+    "bibtex_missing_title": 22250,
+    "bibtex_missing_authors": 1500,
+    "bibtex_missing_year": 4445,
+    "template_bibtex_entry": 68,
+    "bibtex_parse_error": 2300,
+    "publication_without_clean_bibtex": 16360,
+    "invalid_doi": 1,
+    "citation_alias_requires_m2_review": 6298,
+    "eprint_equals_citing_paper": 86405
+  },
+  "issue_examples": {
+    "reference_field_conflict": [
+      {
+        "code": "reference_field_conflict",
+        "arxiv_id": "2511.11773",
+        "detail": {
+          "key": "2405.10313",
+          "field": "ref_title",
+          "variants": [
+            {
+              "arxiv_id": "2511.11773",
+              "ref_arxiv_id": "2405.10313",
+              "ref_title": "How Far Are We From AGI: Are LLMs All We Need?",
+              "ref_authors": [
+                "Tao Feng",
+                "Chuan-Yang Jin",
+                "Jingyu Liu",
+                "Kun-Lun Zhu",
+                "Hao-Qin Tu",
+                "Zirui Cheng",
+                "Guanyu Lin",
+                "Jia-Xuan You"
+              ],
+              "ref_submission_date": "2024-05-16",
+              "ref_s2_id": "1c410c4363b59b5b5d1f66a5df415ced23c7bb2d"
+            },
+            {
+              "arxiv_id": "2511.11773",
+              "ref_arxiv_id": "2405.10313",
+              "ref_title": "How Far Are We From AGI",
+              "ref_authors": [
+                "Tao Feng",
+                "Chuan-Yang Jin",
+                "Jingyu Liu",
+                "Kunlun Zhu",
+                "Hao-Qin Tu",
+                "Zirui Cheng",
+                "Guanyu Lin",
+                "Jia-Xuan You"
+              ],
+              "ref_submission_date": null,
+              "ref_s2_id": "6fbc97a17a645ab9afced596566db79e0202fbe0"
+            }
+          ]
+        }
+      },
+      {
+        "code": "reference_field_conflict",
+        "arxiv_id": "2511.12027",
+        "detail": {
+          "key": "2507.20198",
+          "field": "ref_title",
+          "variants": [
+            {
+              "arxiv_id": "2511.12027",
+              "ref_arxiv_id": "2507.20198",
+              "ref_title": "A Survey of Token Compression for Efficient Multimodal Large Language Models",
+              "ref_authors": [
+                "Kele Shao",
+                "Ke-Da Tao",
+                "Kejia Zhang",
+                "Si-Cheng Feng",
+                "Mu Cai",
+                "Yuzhang Shang",
+                "Haoxuan You",
+                "Can Qin",
+                "Yang Sui",
+                "Huan Wang"
+              ],
+              "ref_submission_date": "2025-07-27",
+              "ref_s2_id": "db604a9a17dbced363ebb1ade88e68afeca18d16"
+            },
+            {
+              "arxiv_id": "2511.12027",
+              "ref_arxiv_id": "2507.20198",
+              "ref_title": "When Tokens Talk Too Much: A Survey of Multimodal Long-Context Token Compression across Images, Videos, and Audios",
+              "ref_authors": [
+                "Kele Shao",
+                "Ke-Da Tao",
+                "Kejia Zhang",
+                "Si-Cheng Feng",
+                "Mu Cai",
+                "Yuzhang Shang",
+                "Haoxuan You",
+                "Can Qin",
+                "Yang Sui",
+                "Huan Wang"
+              ],
+              "ref_submission_date": null,
+              "ref_s2_id": "81f9a3554bb517d0be06a59291bb6fad6ea85391"
+            }
+          ]
+        }
+      },
+      {
+        "code": "reference_field_conflict",
+        "arxiv_id": "2511.12027",
+        "detail": {
+          "key": "2410.02713",
+          "field": "ref_title",
+          "variants": [
+            {
+              "arxiv_id": "2511.12027",
+              "ref_arxiv_id": "2410.02713",
+              "ref_title": "LLaVA-Video: Video Instruction Tuning With Synthetic Data",
+              "ref_authors": [
+                "Yuan-Han Zhang",
+                "Jinming Wu",
+                "Wei Li",
+                "Bo Li",
+                "Ze-Jun Ma",
+                "Zi-Wei Liu",
+                "Chun-Yuan Li"
+              ],
+              "ref_submission_date": "2024-10-03",
+              "ref_s2_id": "ed44571dd9de3654b84ee1fea63015ecb67e6e63"
+            },
+            {
+              "arxiv_id": "2511.12027",
+              "ref_arxiv_id": "2410.02713",
+              "ref_title": "Video Instruction Tuning With Synthetic Data",
+              "ref_authors": [
+                "Yuan-Han Zhang",
+                "Jinming Wu",
+                "Wei Li",
+                "Bo Li",
+                "Ze-Jun Ma",
+                "Zi-Wei Liu",
+                "Chun-Yuan Li"
+              ],
+              "ref_submission_date": null,
+              "ref_s2_id": "deeb72a8582a68403082f2da4e7fa6a3c4da26b4"
+            }
+          ]
+        }
+      },
+      {
+        "code": "reference_field_conflict",
+        "arxiv_id": "2511.12193",
+        "detail": {
+          "key": "2407.13772",
+          "field": "ref_title",
+          "variants": [
+            {
+              "arxiv_id": "2511.12193",
+              "ref_arxiv_id": "2407.13772",
+              "ref_title": "GroupMamba: Efficient Group-Based Visual State Space Model",
+              "ref_authors": [
+                "Abdelrahman M. Shaker",
+                "Syed Talal Wasim",
+                "Salman Khan",
+                "Juergen Gall",
+                "F. Khan"
+              ],
+              "ref_submission_date": "2024-07-18",
+              "ref_s2_id": "2b3dffa7c24c2595063b2636a07da396490d83d1"
+            },
+            {
+              "arxiv_id": "2511.12193",
+              "ref_arxiv_id": "2407.13772",
+              "ref_title": "GroupMamba: Parameter-Efficient and Accurate Group Visual State Space Model",
+              "ref_authors": [
+                "Abdelrahman M. Shaker",
+                "Syed Talal Wasim",
+                "Salman H. Khan",
+                "Juergen Gall",
+                "F. Khan"
+              ],
+              "ref_submission_date": null,
+              "ref_s2_id": "5ce1418c338e256fc442feda6e531b23464ecb09"
+            }
+          ]
+        }
+      },
+      {
+        "code": "reference_field_conflict",
+        "arxiv_id": "2511.12400",
+        "detail": {
+          "key": "2203.16329",
+          "field": "ref_title",
+          "variants": [
+            {
+              "arxiv_id": "2511.12400",
+              "ref_arxiv_id": "2203.16329",
+              "ref_title": "Parameter-Efficient Model Adaptation for Vision Transformers",
+              "ref_authors": [
+                "Xuehai He",
+                "Chun-Yuan Li",
+                "Peng-Chuan Zhang",
+                "Jian-Wei Yang",
+                "X. Wang"
+              ],
+              "ref_submission_date": "2022-03-29",
+              "ref_s2_id": "af593c53a9221bd12211f78d4f1ebd6b59cc4e7c"
+            },
+            {
+              "arxiv_id": "2511.12400",
+              "ref_arxiv_id": "2203.16329",
+              "ref_title": "Parameter-efficient Fine-tuning for Vision Transformers",
+              "ref_authors": [
+                "Xuehai He",
+                "Chun-Yuan Li",
+                "Peng-Chuan Zhang",
+                "Jian-Wei Yang",
+                "X. Wang"
+              ],
+              "ref_submission_date": null,
+              "ref_s2_id": "526aec044f43f5bfbba5f3307f08bdfe0dd14750"
+            }
+          ]
+        }
+      }
+    ],
+    "incomplete_references": [
+      {
+        "code": "incomplete_references",
+        "arxiv_id": "2511.11851",
+        "detail": "count_mismatch"
+      },
+      {
+        "code": "incomplete_references",
+        "arxiv_id": "2511.11983",
+        "detail": "count_mismatch"
+      },
+      {
+        "code": "incomplete_references",
+        "arxiv_id": "2511.12142",
+        "detail": "count_mismatch"
+      },
+      {
+        "code": "incomplete_references",
+        "arxiv_id": "2511.12963",
+        "detail": "count_mismatch"
+      },
+      {
+        "code": "incomplete_references",
+        "arxiv_id": "2511.13362",
+        "detail": "count_mismatch"
+      }
+    ],
+    "m2_collision_flag": [
+      {
+        "code": "m2_collision_flag",
+        "arxiv_id": "2511.11709",
+        "detail": null
+      },
+      {
+        "code": "m2_collision_flag",
+        "arxiv_id": "2511.11710",
+        "detail": null
+      },
+      {
+        "code": "m2_collision_flag",
+        "arxiv_id": "2511.11712",
+        "detail": null
+      },
+      {
+        "code": "m2_collision_flag",
+        "arxiv_id": "2511.11713",
+        "detail": null
+      },
+      {
+        "code": "m2_collision_flag",
+        "arxiv_id": "2511.11714",
+        "detail": null
+      }
+    ],
+    "bibtex_missing_title": [
+      {
+        "code": "bibtex_missing_title",
+        "arxiv_id": "2511.11709",
+        "detail": "guvendi2021"
+      },
+      {
+        "code": "bibtex_missing_title",
+        "arxiv_id": "2511.11709",
+        "detail": "Nielsen2005"
+      },
+      {
+        "code": "bibtex_missing_title",
+        "arxiv_id": "2511.11709",
+        "detail": "Quimbay2013"
+      },
+      {
+        "code": "bibtex_missing_title",
+        "arxiv_id": "2511.11709",
+        "detail": "Nielsen2005a"
+      },
+      {
+        "code": "bibtex_missing_title",
+        "arxiv_id": "2511.11709",
+        "detail": "Foldy1952"
+      }
+    ],
+    "bibtex_missing_authors": [
+      {
+        "code": "bibtex_missing_authors",
+        "arxiv_id": "2511.11710",
+        "detail": "mgda"
+      },
+      {
+        "code": "bibtex_missing_authors",
+        "arxiv_id": "2511.11710",
+        "detail": "SDI"
+      },
+      {
+        "code": "bibtex_missing_authors",
+        "arxiv_id": "2511.11710",
+        "detail": "instant"
+      },
+      {
+        "code": "bibtex_missing_authors",
+        "arxiv_id": "2511.11710",
+        "detail": "coco"
+      },
+      {
+        "code": "bibtex_missing_authors",
+        "arxiv_id": "2511.11713",
+        "detail": "underpressureMourot22"
+      }
+    ],
+    "bibtex_missing_year": [
+      {
+        "code": "bibtex_missing_year",
+        "arxiv_id": "2511.11710",
+        "detail": "torchmetrics"
+      },
+      {
+        "code": "bibtex_missing_year",
+        "arxiv_id": "2511.11713",
+        "detail": "ACCAD"
+      },
+      {
+        "code": "bibtex_missing_year",
+        "arxiv_id": "2511.11713",
+        "detail": "SFUMocap"
+      },
+      {
+        "code": "bibtex_missing_year",
+        "arxiv_id": "2511.11714",
+        "detail": "kerascv"
+      },
+      {
+        "code": "bibtex_missing_year",
+        "arxiv_id": "2511.11714",
+        "detail": "sherpa"
+      }
+    ],
+    "template_bibtex_entry": [
+      {
+        "code": "template_bibtex_entry",
+        "arxiv_id": "2511.11713",
+        "detail": "IEEEhowto:IEEEtranpage"
+      },
+      {
+        "code": "template_bibtex_entry",
+        "arxiv_id": "2511.11713",
+        "detail": "IEEEexample:shellCTANpage"
+      },
+      {
+        "code": "template_bibtex_entry",
+        "arxiv_id": "2511.11713",
+        "detail": "IEEEexample:IEEEwebsite"
+      },
+      {
+        "code": "template_bibtex_entry",
+        "arxiv_id": "2511.11713",
+        "detail": "IEEEexample:bibtexuser"
+      },
+      {
+        "code": "template_bibtex_entry",
+        "arxiv_id": "2511.11713",
+        "detail": "IEEEexample:bibtexdesign"
+      }
+    ],
+    "bibtex_parse_error": [
+      {
+        "code": "bibtex_parse_error",
+        "arxiv_id": "2511.11713",
+        "detail": {
+          "entry": {
+            "ID": "IEEEexample:miscgermanreg"
+          },
+          "reason": "unclosed BibTeX entry; recovered at next line-start entry"
+        }
+      },
+      {
+        "code": "bibtex_parse_error",
+        "arxiv_id": "2511.11717",
+        "detail": {
+          "entry": {
+            "ID": "Ta10"
+          },
+          "reason": "unclosed BibTeX entry; recovered at next line-start entry"
+        }
+      },
+      {
+        "code": "bibtex_parse_error",
+        "arxiv_id": "2511.11774",
+        "detail": {
+          "entry": {
+            "ID": "Andre"
+          },
+          "reason": "unclosed BibTeX entry; recovered at next line-start entry"
+        }
+      },
+      {
+        "code": "bibtex_parse_error",
+        "arxiv_id": "2511.11777",
+        "detail": {
+          "entry": {
+            "ID": "MultimodalEndToEndLearning"
+          },
+          "reason": "unclosed BibTeX entry; recovered at next line-start entry"
+        }
+      },
+      {
+        "code": "bibtex_parse_error",
+        "arxiv_id": "2511.11785",
+        "detail": {
+          "entry": {
+            "ID": "CP23"
+          },
+          "reason": "unclosed BibTeX entry; recovered at next line-start entry"
+        }
+      }
+    ],
+    "publication_without_clean_bibtex": [
+      {
+        "code": "publication_without_clean_bibtex",
+        "arxiv_id": "2511.11721",
+        "detail": null
+      },
+      {
+        "code": "publication_without_clean_bibtex",
+        "arxiv_id": "2511.11722",
+        "detail": null
+      },
+      {
+        "code": "publication_without_clean_bibtex",
+        "arxiv_id": "2511.11723",
+        "detail": null
+      },
+      {
+        "code": "publication_without_clean_bibtex",
+        "arxiv_id": "2511.11738",
+        "detail": null
+      },
+      {
+        "code": "publication_without_clean_bibtex",
+        "arxiv_id": "2511.11741",
+        "detail": null
+      }
+    ],
+    "invalid_doi": [
+      {
+        "code": "invalid_doi",
+        "arxiv_id": "2511.11736",
+        "detail": {
+          "key": "Muggleton:1994:ILP:181668.181671",
+          "value": "http://doi.acm.org/10.1145/181668.181671"
+        }
+      }
+    ],
+    "citation_alias_requires_m2_review": [
+      {
+        "code": "citation_alias_requires_m2_review",
+        "arxiv_id": "2511.11736",
+        "detail": {
+          "source": "ADATEthesis",
+          "target": "ADATE"
+        }
+      },
+      {
+        "code": "citation_alias_requires_m2_review",
+        "arxiv_id": "2511.11742",
+        "detail": {
+          "source": "GK21_2",
+          "target": "GK21"
+        }
+      },
+      {
+        "code": "citation_alias_requires_m2_review",
+        "arxiv_id": "2511.11743",
+        "detail": {
+          "source": "Hershey2016CNNAF_2",
+          "target": "Hershey2016CNNAF"
+        }
+      },
+      {
+        "code": "citation_alias_requires_m2_review",
+        "arxiv_id": "2511.11743",
+        "detail": {
+          "source": "Mesaros2018DetectionAC_2",
+          "target": "Mesaros2018DetectionAC"
+        }
+      },
+      {
+        "code": "citation_alias_requires_m2_review",
+        "arxiv_id": "2511.11743",
+        "detail": {
+          "source": "esser2020learnedstepsizequantization_2",
+          "target": "esser2020learnedstepsizequantization"
+        }
+      }
+    ],
+    "eprint_equals_citing_paper": [
+      {
+        "code": "eprint_equals_citing_paper",
+        "arxiv_id": "2511.12648",
+        "detail": "wang21"
+      },
+      {
+        "code": "eprint_equals_citing_paper",
+        "arxiv_id": "2511.12648",
+        "detail": "khan24"
+      },
+      {
+        "code": "eprint_equals_citing_paper",
+        "arxiv_id": "2511.12648",
+        "detail": "Shit2018a"
+      },
+      {
+        "code": "eprint_equals_citing_paper",
+        "arxiv_id": "2511.12648",
+        "detail": "duan21"
+      },
+      {
+        "code": "eprint_equals_citing_paper",
+        "arxiv_id": "2511.12648",
+        "detail": "ant24"
+      }
+    ]
+  },
+  "labeling_candidate_publications": 3056,
+  "bibtex_missing_or_empty_publications": 16360,
+  "readiness": {
+    "m2_canonical_key_reconciliation": "pending",
+    "human_labels": "not_created",
+    "predictions": "pending",
+    "final_publication_ready": false
+  },
+  "limitations": [
+    "Source bibliography extraction and cross-version deduplication remain M2 responsibilities.",
+    "Missing title/authors and suspicious eprint are reported; no fields or labels are invented.",
+    "labeling_candidate means nonempty usable inputs, not verified semantic correctness.",
+    "Fulltext version counts derive from edges; empty versions remain in original coverage.jsonl."
+  ]
+}
