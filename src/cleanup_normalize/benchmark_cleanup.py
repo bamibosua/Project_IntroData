@@ -57,14 +57,16 @@ def load_module(path):
 
 
 def main():
+    project_root = Path(__file__).resolve().parents[2]
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--input-root', type=Path, default=Path('parsed_structure'))
+    p.add_argument('--input-root', type=Path, default=project_root / 'data' / 'milestone2' / 'parsed_structure')
     p.add_argument('--baseline', type=Path, help='Optional older implementation for comparison')
     p.add_argument('--require-equivalent', action='store_true',
                    help='Fail on semantic differences (only for performance-only changes)')
     p.add_argument('--sample', type=int, default=100)
     p.add_argument('--repeats', type=int, default=3)
-    p.add_argument('--report', type=Path, default=Path('cleanup_normalize/benchmark_results.json'))
+    p.add_argument('--report', type=Path,
+                   default=project_root / 'data' / 'milestone2' / 'meta' / 'benchmarks' / 'cleanup_benchmark_results.json')
     p.add_argument('--memory-worker', choices=['baseline', 'optimized'], help=argparse.SUPPRESS)
     args = p.parse_args()
     if args.sample < 1 or args.repeats < 1:

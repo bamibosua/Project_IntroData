@@ -101,7 +101,7 @@ def main(argv=None):
         type=Path,
         default=Path(__file__).resolve().with_name("team_ranges.json"),
     )
-    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "data" / "input")
+    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "data" / "input" / "milestone1")
     parser.add_argument(
         "--allow-incomplete",
         action="store_true",

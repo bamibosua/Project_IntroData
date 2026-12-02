@@ -20,6 +20,7 @@ from .models import SCHEMA_VERSION, STAGE, status_reasons_from_diagnostics
 from .outline import build_outline
 from .telemetry import peak_rss_bytes
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 STATUSES = ("ok", "empty", "partial", "failed")
 ATOMIC_REPLACE_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8, 1.6, 2.0)
 SUMMARY_RETRY_INTERVAL_SECONDS = 30.0
@@ -48,9 +49,9 @@ _ROOT_RESOLUTION_DIAGNOSTICS = (
 
 
 def default_meta_dir(output_dir: Path) -> Path:
-    """Return the adjacent measurement directory, e.g. parsed-structure-meta."""
+    """Return the measurement directory for parsed output (e.g. meta/parsed_meta)."""
     resolved = Path(output_dir).resolve()
-    return resolved.parent / f"{resolved.name.replace('_', '-')}-meta"
+    return resolved.parent / "meta" / "parsed_meta"
 
 
 def root_resolution_method(record: dict) -> str:
@@ -753,16 +754,120 @@ def run(input_dir: Path, output_dir: Path, *, paper_id: str | None = None,
     return exit_code
 
 
+def parse_publication_fast(
+    input_dir: Path,
+    output_dir: Path,
+    paper_id: str,
+    *,
+    code_signature: str | None = None,
+    resolve_ambiguous: bool = True,
+) -> dict:
+    """Parse one publication into scratch `output_dir` and return in-memory outlines + merged texts.
+
+    Skips per-publication summary/CSV writes, repeated source hashing, and fsync() on scratch files.
+    Falls back to `run()` only if an `ambiguous_root` failure needs Pass-2 00README resolution.
+    """
+    input_dir, output_dir = Path(input_dir).resolve(), Path(output_dir).resolve()
+    publications = list(_publications(input_dir, paper_id))
+    jobs = list(_versions(input_dir, paper_id, None))
+    if not publications:
+        raise ValueError("No matching vN source directories")
+
+    status_counts = dict.fromkeys(STATUSES, 0)
+    if not jobs:
+        destination = output_dir / paper_id / "publication.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(_json_bytes({
+            "schema_version": SCHEMA_VERSION, "stage": STAGE,
+            "scope": "publication", "publication_key": paper_id,
+            "version": None, "status": "empty", "reason": "no_version_directories",
+            "versions": [], "nodes": [], "body_segments": [], "root_node_id": None,
+        }))
+        return {"status_counts": status_counts, "versions_seen": 0, "versions": []}
+
+    code = code_signature or _code_signature()
+    versions_data: list[dict] = []
+    ambiguous_remaining = 0
+
+    for publication, number, directory in jobs:
+        destination = output_dir / publication / f"v{number}"
+        parse_start = time.perf_counter()
+        gathered = gather_version(directory)
+        after_gather = time.perf_counter()
+        outlined = build_outline(gathered)
+        record = outlined.to_record()
+        after_build = time.perf_counter()
+        record["status_reasons"] = status_reasons_from_diagnostics(record["status"], record["diagnostics"])
+        record["metrics"].update({
+            "gather_seconds": after_gather - parse_start,
+            "build_seconds": after_build - after_gather,
+            "parse_seconds": after_build - parse_start,
+            "unique_source_files": len({item["source_file"] for item in gathered.compilation_path}),
+            "file_instances": len(gathered.compilation_path),
+            "heading_count": sum(node["kind"] == "heading" for node in outlined.nodes),
+        })
+        if record["status"] not in STATUSES or not _validate_record(record, gathered.merged_text):
+            raise RuntimeError("Parser produced an inconsistent outline/source map")
+        manifest = sorted([k, v] for k, v in gathered.source_hashes.items())
+        record["input_fingerprint"] = _fingerprint(directory, record["dependencies"], code, manifest=manifest)
+        payload = gathered.merged_text.encode("utf-8")
+        record["merged_sha256"] = hashlib.sha256(payload).hexdigest()
+        destination.mkdir(parents=True, exist_ok=True)
+        merged_path = destination / "merged.tex"
+        outline_path = destination / "outline.json"
+        save_start = time.perf_counter()
+        merged_path.write_bytes(payload)
+        record["metrics"]["merged_save_seconds"] = time.perf_counter() - save_start
+        outline_path.write_bytes(_json_bytes(record))
+
+        status = record["status"]
+        status_counts[status] += 1
+        if status == "failed" and "ambiguous_root" in record["status_reasons"]:
+            ambiguous_remaining += 1
+        versions_data.append({
+            "version": number,
+            "outline": record,
+            "merged_text": gathered.merged_text,
+            "outline_path": outline_path,
+            "merged_path": merged_path,
+        })
+
+    if resolve_ambiguous and ambiguous_remaining > 0:
+        run(input_dir, output_dir, paper_id=paper_id, force=True, resolve_ambiguous=True)
+        status_counts = dict.fromkeys(STATUSES, 0)
+        versions_data = []
+        pub_parsed = output_dir / paper_id
+        for vdir in sorted((p for p in pub_parsed.glob("v*") if p.is_dir()), key=lambda p: int(p.name[1:])):
+            outline_path = vdir / "outline.json"
+            merged_path = vdir / "merged.tex"
+            record = json.loads(outline_path.read_text(encoding="utf-8"))
+            merged_text = merged_path.read_text(encoding="utf-8") if merged_path.is_file() else ""
+            status_counts[record.get("status", "failed")] = status_counts.get(record.get("status", "failed"), 0) + 1
+            versions_data.append({
+                "version": int(vdir.name[1:]),
+                "outline": record,
+                "merged_text": merged_text,
+                "outline_path": outline_path,
+                "merged_path": merged_path,
+            })
+
+    return {
+        "status_counts": status_counts,
+        "versions_seen": len(versions_data),
+        "versions": versions_data,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_console()
     parser = argparse.ArgumentParser(description="Gather LaTeX and construct a raw document/heading outline.")
-    parser.add_argument("--input-dir", type=Path, default=Path("data/output/papers"))
-    parser.add_argument("--output-dir", type=Path, default=Path("data/output/parsed_structure"))
+    parser.add_argument("--input-dir", type=Path, default=PROJECT_ROOT / "data" / "milestone1" / "papers")
+    parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "data" / "milestone2" / "parsed_structure")
     parser.add_argument(
         "--meta-dir",
         type=Path,
         default=None,
-        help="Measurement output directory (default: adjacent parsed-structure-meta)",
+        help="Measurement output directory (default: <output-parent>/meta/parsed_meta)",
     )
     parser.add_argument("--paper-id")
     parser.add_argument("--version", type=int)

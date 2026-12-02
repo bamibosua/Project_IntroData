@@ -10,7 +10,7 @@ PHẦN NÀY LÀM GÌ?
 - Chưa tạo nhãn, chia tập, huấn luyện model hoặc tích hợp predictions.
 
 CÁCH CHẠY (từ thư mục gốc project)
-python -m pip install -r src/m3-data-cleaning-integration/requirements.txt
+python -m pip install -r src/requirements.txt
 python src/m3-data-cleaning-integration/cleaning.py
 python src/m3-data-cleaning-integration/verify_outputs.py
 

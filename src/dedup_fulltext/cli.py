@@ -16,7 +16,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dedup_fulltext", description="Milestone 2: cross-version full-text content deduplication.")
     parser.add_argument("--input", type=Path, default=None,
-                        help="cleaned_structure directory or .zip (default: data/{output,input}/cleaned_structure[.zip])")
+                        help="cleaned_structure directory or .zip (default: data/milestone2/cleaned_structure[.zip])")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_DIR,
                         help="folder for elements.jsonl, hierarchy.jsonl, coverage.jsonl, dedup_summary.json "
                              f"(default: {DEFAULT_OUTPUT_DIR})")

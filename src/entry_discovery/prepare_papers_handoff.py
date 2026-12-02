@@ -209,12 +209,12 @@ def main(argv: list[str] | None = None) -> int:
         help="discovered_papers_with_revised_dates.json from Entry Discovery",
     )
     parser.add_argument(
-        "--papers-dir", type=Path, default=PROJECT_ROOT / "data" / "output" / "papers"
+        "--papers-dir", type=Path, default=PROJECT_ROOT / "data" / "milestone1" / "papers"
     )
     parser.add_argument(
         "--index-file",
         type=Path,
-        default=PROJECT_ROOT / "data" / "input" / "papers_index.json",
+        default=PROJECT_ROOT / "data" / "input" / "milestone1" / "papers_index.json",
     )
     parser.add_argument(
         "--limit", type=int, help="Only first N papers, for a small trial"

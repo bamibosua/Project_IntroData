@@ -128,7 +128,7 @@ def main(argv=None, client=None, *, index_file=None, on_batch=None, stop_event=N
     parser.add_argument("--end", default="2609.17833")
     parser.add_argument("--limit", type=int)
     parser.add_argument(
-        "--output", type=Path, default=PROJECT_ROOT / "data" / "output" / "discovery"
+        "--output", type=Path, default=PROJECT_ROOT / "data" / "milestone1" / "discovery"
     )
     parser.add_argument("--batch-size", type=int, default=20)
     parser.add_argument("--revision-batch-size", type=int, default=20)

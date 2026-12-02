@@ -123,10 +123,10 @@ def failure_note(error, context, merged):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--summary', type=Path, default=ROOT / 'src/cleaned_structure/summary.json')
-    parser.add_argument('--input-root', type=Path, default=ROOT / 'src/parsed_structure/parsed_structure')
+    parser.add_argument('--summary', type=Path, default=ROOT / 'data' / 'milestone2' / 'cleaned_structure' / 'summary.json')
+    parser.add_argument('--input-root', type=Path, default=ROOT / 'data' / 'milestone2' / 'parsed_structure')
     parser.add_argument('--output-dir', type=Path,
-                        default=ROOT / 'src/cleanup_normalize/data/ok_input_cleanup_audit')
+                        default=ROOT / 'data' / 'milestone2' / 'meta' / 'cleanup_audit')
     parser.add_argument('--export-recovered', action='store_true',
                         help='Write recovered trees under OUTPUT/recovered without replacing the dataset.')
     args = parser.parse_args()

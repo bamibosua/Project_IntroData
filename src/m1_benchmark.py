@@ -155,7 +155,7 @@ class Benchmark:
                 durations.append(elapsed)
             try:
                 output_size += tree_bytes(
-                    self.root / "data/output/papers" / arxiv_id.replace(".", "-")
+                    self.root / "data/milestone1/papers" / arxiv_id.replace(".", "-")
                 )
             except OSError:
                 self.errors.add("output_size_incomplete")
@@ -190,7 +190,7 @@ class Benchmark:
         )
         try:
             required_paper_count = len(
-                (self.root / "data/input/group_ids.txt")
+                (self.root / "data/input/milestone1/group_ids.txt")
                 .read_text(encoding="utf-8")
                 .splitlines()
             )
@@ -229,7 +229,7 @@ class Benchmark:
                 "peaks": "largest sampled observation, not guaranteed absolute peaks",
             },
         }
-        benchmark_dir = self.root / "data/output/benchmark"
+        benchmark_dir = self.root / "data/milestone1/meta/benchmarks"
         benchmark_dir.mkdir(parents=True, exist_ok=True)
         report_path = benchmark_dir / (
             "m1_benchmark_"
