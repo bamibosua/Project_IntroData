@@ -24,6 +24,7 @@ from src.m3_labeling.common import (
     normalize_title,
     strip_diacritics,
 )
+from src.m3_paths import DEFAULT_PATHS, FEATURES_DIR, SPLITS_PATH
 from src.reference_pipeline.processing.reference_normalizer import normalize_doi
 from src.milestone3_feature_engineering.feature_engineering.feature_selection import (
     DEFAULT_FEATURE_SET, TFIDF_COLUMN, RELATIVE_COLUMNS, feature_sets, parquet_feature_metadata,
@@ -34,9 +35,7 @@ from src.milestone3_feature_engineering.feature_engineering.relative_features im
 from src.milestone3_feature_engineering.feature_engineering.tfidf_features import TitleTfidf
 
 
-BASE = Path(__file__).resolve().parents[1]
-PAIR_PATH = BASE / 'output' / 'candidate_pairs_clean.parquet'
-FEATURE_PATH = BASE / 'output' / 'features.parquet'
+FEATURE_PATH = FEATURES_DIR / 'features.parquet'
 BATCH_SIZE = 32_768
 KEYS = ('arxiv_id', 'citation_key', 'ref_arxiv_id')
 METADATA = (
@@ -500,11 +499,16 @@ def build_features(pairs_path, output_path, splits_path=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--candidates', type=Path, default=PAIR_PATH)
+    parser.add_argument('--candidates', type=Path, help='Defaults to candidates from the latest matching shared run')
     parser.add_argument('--output', type=Path, default=FEATURE_PATH)
     parser.add_argument('--splits', type=Path, help='Publication splits for fitting train-only TF-IDF')
     args = parser.parse_args()
-    build_features(args.candidates, args.output, args.splits)
+    candidates = args.candidates
+    splits = args.splits
+    if candidates is None:
+        candidates = DEFAULT_PATHS.feature_run() / 'candidate_pairs_clean.parquet'
+        splits = splits or SPLITS_PATH
+    build_features(candidates, args.output, splits)
 
 
 if __name__ == '__main__':

@@ -15,6 +15,8 @@ import time
 
 import joblib
 
+from src.m3_paths import DEFAULT_PATHS, SPLITS_PATH, MODEL_PATH
+
 from .common import attach_partition, feature_columns, fit_on_partition, load_splits, load_feature_data, MODEL_NAMES
 
 
@@ -36,18 +38,18 @@ def train(features_path, splits_path, model: str = "hgb", params: dict | None = 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Train the reference matching model.")
-    parser.add_argument("--features", required=True, help="features table or completed M3 run directory")
-    parser.add_argument("--splits", required=True, help="splits.json from member 2")
+    parser.add_argument("--features", help="Features table or completed M3 run (defaults to the shared run)")
+    parser.add_argument("--splits", default=str(SPLITS_PATH), help="Publication splits from member 2")
     parser.add_argument("--model", default="hgb", choices=MODEL_NAMES)
     parser.add_argument("--params", default="{}", help="JSON of model hyper-parameters")
-    parser.add_argument("--out", default="models/matcher.joblib")
+    parser.add_argument("--out", default=str(MODEL_PATH))
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--feature-set", choices=[f"E{i}" for i in range(1, 7)], help="Feature experiment (default E6 for V2)")
     parser.add_argument("--exclude-features", default="",
                         help="comma-separated feature columns to leave out (e.g. the auto-labeler's own score)")
     args = parser.parse_args(argv)
     exclude = [c for c in args.exclude_features.split(",") if c]
-    train(args.features, args.splits, args.model, json.loads(args.params), args.out, args.seed, exclude, args.feature_set)
+    train(args.features or DEFAULT_PATHS.feature_run(), args.splits, args.model, json.loads(args.params), args.out, args.seed, exclude, args.feature_set)
     return 0
 
 

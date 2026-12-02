@@ -268,6 +268,9 @@ def build_splits(
         "total_labeled_entries": len(labeled_entries),
         "partitions": partition_summary,
     }
+    from src.m3_paths import CLEANED_FILES, input_signature
+
+    summary["cleaned_inputs"] = input_signature(cleaning_dir / name for name in CLEANED_FILES[:2])
     write_json(output_dir / "split_summary.json", summary)
     return summary
 

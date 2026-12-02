@@ -5,16 +5,21 @@ import csv
 import json
 from pathlib import Path
 import re
+import sys
+from tempfile import TemporaryDirectory
 import unicodedata
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CLEANING_DIR = PROJECT_ROOT / "data" / "output" / "m3-cleaning"
-DEFAULT_MANUAL_ROOT = PROJECT_ROOT / "data" / "input"
-DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "output" / "m3-labeling"
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from src.m3_paths import CLEANED_DIR, DEFAULT_MANUAL_ROOT, LABELS_DIR
+
+DEFAULT_CLEANING_DIR = CLEANED_DIR
+DEFAULT_OUTPUT_DIR = LABELS_DIR
 DEFAULT_MEMBER_DIRS = ("Minh_Hang", "Trong_Nhan", "Vinh_Nguyen", "Yen_Vy")
 
 VALID_LABEL_STATUSES = frozenset({"matched", "no_match"})
@@ -268,7 +273,11 @@ def write_parquet(path: Path, rows: list[dict[str, Any]], schema: pa.Schema) -> 
     """Write rows to a Parquet file with an explicit Arrow schema."""
     path.parent.mkdir(parents=True, exist_ok=True)
     table = pa.Table.from_pylist(rows, schema=schema)
-    pq.write_table(table, path, compression="zstd")
+    # Replace the file so a shared snapshot linked from the old input stays unchanged.
+    with TemporaryDirectory(prefix=".label-write-", dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        pq.write_table(table, staged, compression="zstd")
+        staged.replace(path)
 
 
 def write_json(path: Path, payload: Any) -> None:

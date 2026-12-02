@@ -15,6 +15,8 @@ python -m unittest src.milestone3_feature_engineering.feature_engineering.test_p
 
 ## Input contract
 
+Cleaning and labeling write into the shared `data/milestone3/cleaned` and `data/milestone3/labels` folders. Run `python -m src.run_milestone3` for the complete chain.
+
 | File | Required columns |
 |---|---|
 | bibtex_clean.parquet | arxiv_id, citation_key, title, authors (list of strings), year, doi, journal, url |
@@ -27,7 +29,7 @@ Ground truth aliases are supported: ground_truth_arxiv_id, ground_truth, matched
 
 ## Output
 
-Each run creates a separate output/run_TIMESTAMP/ directory. Use only a directory containing COMPLETE. Do not pick an old default file by mistake.
+Each run creates a separate data/milestone3/features/run_TIMESTAMP/ directory. Use only a directory containing COMPLETE. Do not pick an old default file by mistake.
 
 - `candidate_pairs_clean.parquet`: complete within-publication Cartesian pairs; metadata only.
 - `entry_index.parquet`: one row per selected BibTeX entry, including entries without candidates, label status, ground truth and partition.
@@ -44,8 +46,8 @@ Phân tích đọc Parquet theo lô. Báo cáo giữ toàn bộ cặp train gán
 Có thể truyền trực tiếp thư mục `run_*` có file `COMPLETE` vào bộ model. Các lệnh dưới đây chạy từ thư mục gốc của repo.
 
 ```powershell
-$m3FeatureRun = ".\src\milestone3_feature_engineering\output\run_..."
-$m3Splits = ".\src\milestone3_feature_engineering\input\publication_splits.parquet"
+$m3FeatureRun = ".\data\milestone3\features\run_..."
+$m3Splits = ".\data\milestone3\labels\publication_splits.parquet"
 python -m src.matching_model.train --features $m3FeatureRun --splits $m3Splits
 python -m src.matching_model.evaluate --features $m3FeatureRun --splits $m3Splits --partition valid
 ```
@@ -54,7 +56,7 @@ python -m src.matching_model.evaluate --features $m3FeatureRun --splits $m3Split
 from pathlib import Path
 from src.matching_model.common import feature_columns, load_feature_data
 
-run = Path('src/milestone3_feature_engineering/output/run_...')
+run = Path('data/milestone3/features/run_...')
 train = load_feature_data(run, ('train',))
 cols = feature_columns(train)
 train_labeled = train[train.label.notna()]

@@ -15,6 +15,8 @@ from pathlib import Path
 import joblib
 import pandas as pd
 
+from src.m3_paths import DEFAULT_PATHS, SPLITS_PATH, MODEL_PATH, PREDICTIONS_DIR
+
 from .common import (CAND_COLUMN, ENTRY_KEYS, TOP_K, attach_partition, design_matrix, labeled, load_splits,
                      load_feature_data, mrr_report, no_candidate_labels, rank_candidates, reciprocal_ranks, sorted_for_groups)
 
@@ -48,13 +50,13 @@ def evaluate(features_path, splits_path, model_file, partition: str = "test", ou
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=f"MRR@{TOP_K} evaluation.")
-    parser.add_argument("--features", required=True)
-    parser.add_argument("--splits", required=True)
-    parser.add_argument("--model-file", default="models/matcher.joblib")
+    parser.add_argument("--features", help="Defaults to the shared completed feature run")
+    parser.add_argument("--splits", default=str(SPLITS_PATH))
+    parser.add_argument("--model-file", default=str(MODEL_PATH))
     parser.add_argument("--partition", default="test", choices=("train", "valid", "test"))
-    parser.add_argument("--out-dir", default="results")
+    parser.add_argument("--out-dir", default=str(PREDICTIONS_DIR / "evaluation"))
     args = parser.parse_args(argv)
-    evaluate(args.features, args.splits, args.model_file, args.partition, args.out_dir)
+    evaluate(args.features or DEFAULT_PATHS.feature_run(), args.splits, args.model_file, args.partition, args.out_dir)
     return 0
 
 

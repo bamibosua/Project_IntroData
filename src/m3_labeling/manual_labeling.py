@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import csv
+from contextlib import contextmanager
 import json
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,17 @@ def discover_manual_csv_paths(
     return paths
 
 
+@contextmanager
+def _manual_source(path: Path):
+    if path.suffix.lower() == ".parquet":
+        table = pq.read_table(path)
+        yield table.column_names, table.to_pylist()
+    else:
+        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            yield reader.fieldnames, reader
+
+
 def consolidate_manual_labels(
     cleaning_dir: Path,
     manual_root: Path,
@@ -91,10 +103,9 @@ def consolidate_manual_labels(
         file_label = csv_path.parent.name
         file_counter = Counter()
         file_pubs: set[str] = set()
-        with csv_path.open("r", encoding="utf-8-sig", newline="") as stream:
-            reader = csv.DictReader(stream)
+        with _manual_source(csv_path) as (fieldnames, reader):
             required_cols = {"arxiv_id", "citation_key", "groundtruth_arxiv_id", "label_status"}
-            if not reader.fieldnames or not required_cols.issubset(set(reader.fieldnames)):
+            if not fieldnames or not required_cols.issubset(fieldnames):
                 raise ValueError(f"{csv_path}: missing required columns {sorted(required_cols)}")
 
             for line_num, raw in enumerate(reader, start=2):

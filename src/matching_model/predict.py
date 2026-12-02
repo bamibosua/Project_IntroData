@@ -14,6 +14,8 @@ from pathlib import Path
 import joblib
 import pandas as pd
 
+from src.m3_paths import DEFAULT_PATHS, SPLITS_PATH, MODEL_PATH, PREDICTIONS_PATH
+
 from .common import (CAND_COLUMN, ENTRY_KEYS, LABEL_COLUMN, TOP_K, attach_partition, design_matrix, load_splits,
                      load_feature_data, load_table, rank_candidates, save_table)
 
@@ -47,14 +49,14 @@ def build_predictions(features_path, splits_path, model_file, bibtex_path=None) 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Create the predictions table.")
-    parser.add_argument("--features", required=True)
-    parser.add_argument("--splits", required=True)
-    parser.add_argument("--model-file", default="models/matcher.joblib")
+    parser.add_argument("--features", help="Defaults to the shared completed feature run")
+    parser.add_argument("--splits", default=str(SPLITS_PATH))
+    parser.add_argument("--model-file", default=str(MODEL_PATH))
     parser.add_argument("--bibtex", help="bibtex table (arxiv_id, citation_key) so that entries without any "
                                          "candidate reference still get a row")
-    parser.add_argument("--out", default="data/output/predictions.parquet")
+    parser.add_argument("--out", default=str(PREDICTIONS_PATH))
     args = parser.parse_args(argv)
-    table = build_predictions(args.features, args.splits, args.model_file, args.bibtex)
+    table = build_predictions(args.features or DEFAULT_PATHS.feature_run(), args.splits, args.model_file, args.bibtex)
     save_table(table, Path(args.out))
     counts = table["partition"].value_counts().to_dict()
     print(f"[PREDICT] {len(table):,} entries {counts} -> {args.out}")

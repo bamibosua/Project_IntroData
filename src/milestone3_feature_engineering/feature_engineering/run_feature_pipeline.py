@@ -16,6 +16,7 @@ import pyarrow.parquet as pq
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from src.m3_paths import CLEANED_DIR, FEATURES_DIR, LABELS_DIR, feature_inputs, input_signature
 from src.milestone3_feature_engineering.feature_engineering.build_features import (
     BATCH_SIZE, FEATURE_COLUMNS, FEATURE_SCHEMA, FEATURE_SETS, feature_frame, normalize_feature_title,
 )
@@ -24,7 +25,6 @@ from src.milestone3_feature_engineering.feature_engineering.feature_analysis imp
 from src.milestone3_feature_engineering.feature_engineering.relative_features import complete_entry_batches
 from src.milestone3_feature_engineering.feature_engineering.tfidf_features import TitleTfidf
 
-BASE = Path(__file__).resolve().parents[1]
 LABEL_COLS=['partition','groundtruth_arxiv_id','label_status','label_source']
 
 def attach_labels(features,entries):
@@ -50,11 +50,25 @@ def publish_feature_file(staging, destination):
             sleep(0.2)
 
 
-def pipeline(input_dir,output_dir,null_is_no_match=False):
-    names=['bibtex_clean','references_clean','manual_labels','auto_labels','publication_splits']
-    data=[]
-    for name in names:
-        p=input_dir/(name+'.parquet'); print(f'[INPUT] {p}',flush=True); df=pd.read_parquet(p); print(f'  rows={len(df):,}; columns={df.columns.tolist()}',flush=True);data.append(df)
+def pipeline(input_dir, output_dir, null_is_no_match=False, *, labels_dir=None):
+    # [THÊM] Đọc trực tiếp bảng Người 1 và Người 2 đã xuất vào thư mục chung.
+    labels_dir = input_dir if labels_dir is None else labels_dir
+    paths = feature_inputs(input_dir, labels_dir)
+    signature = input_signature(paths)
+    split_summary = labels_dir / 'split_summary.json'
+    if split_summary.is_file():
+        metadata = json.loads(split_summary.read_text(encoding='utf-8'))
+        expected = metadata.get('cleaned_inputs')
+        if expected is not None and expected != input_signature(paths[:2]):
+            raise ValueError('Labels were produced from different cleaned tables. Run labeling on the current inputs.')
+    data = []
+    for path in paths:
+        print(f'[INPUT] {path}', flush=True)
+        frame = pd.read_parquet(path)
+        print(f'  rows={len(frame):,}; columns={frame.columns.tolist()}', flush=True)
+        data.append(frame)
+    if input_signature(paths) != signature:
+        raise ValueError('M3 inputs changed while reading them. Retry after the upstream stage is finished.')
     bib,ref,entries=prepare(*data,null_is_no_match=null_is_no_match)
     del data
     require(bib,['title','authors','year','doi','journal','url'],'bibtex');require(ref,['ref_title','ref_authors','ref_submission_date'],'references')
@@ -139,6 +153,7 @@ def pipeline(input_dir,output_dir,null_is_no_match=False):
             print(f'[FEATURE VIEW] Complete file: {live_path}', flush=True)
     pub_counts=entries[['arxiv_id','partition','label_source']].drop_duplicates().groupby(['partition','label_source']).size().reset_index(name='publications').to_dict('records')
     stats={'candidate_pairs':count,'entries':len(entries),'entries_without_candidates':int(entries.candidate_count.eq(0).sum()),'feature_count':len(FEATURE_COLUMNS),'partition_counts':totals,'publication_counts':pub_counts}
+    stats['input_files'] = signature
     stats['feature_set_sizes'] = {name: len(columns) for name, columns in FEATURE_SETS.items()}
     stats['tfidf_train_documents'] = tfidf.document_count
     stats['analysis'] = analyze_training_file(
@@ -152,14 +167,21 @@ def pipeline(input_dir,output_dir,null_is_no_match=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', type=Path, default=BASE / 'input')
-    parser.add_argument('--output', type=Path, default=BASE / 'output')
+    parser.add_argument('--input', type=Path, help='Legacy directory containing all five inputs')
+    parser.add_argument('--cleaned-dir', type=Path, help='Cleaning output directory')
+    parser.add_argument('--labels-dir', type=Path, help='Labeling output directory')
+    parser.add_argument('--output', type=Path, default=FEATURES_DIR)
     parser.add_argument(
         '--null-means-no-match', action='store_true',
         help='Use only if every explicit null target row is a confirmed no-match.',
     )
     args = parser.parse_args(argv)
-    pipeline(args.input, args.output, args.null_means_no_match)
+    if args.input is not None and (args.cleaned_dir is not None or args.labels_dir is not None):
+        parser.error('--input cannot be combined with --cleaned-dir or --labels-dir')
+    pipeline(
+        args.input or args.cleaned_dir or CLEANED_DIR, args.output, args.null_means_no_match,
+        labels_dir=args.input or args.labels_dir or LABELS_DIR,
+    )
 
 
 if __name__ == '__main__':

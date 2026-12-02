@@ -4,6 +4,47 @@ Nhóm 4 ghép các mục BibTeX đã chuẩn hóa ở Milestone 2 với referenc
 
 Checklist dựa trên bảng phân công *Phan_cong_Milestone_3_arXiv_nhom_4.pdf* và đề bài *Project Milestone 3 — Reference Matching Pipeline*. Trạng thái cập nhật ngày **01/12/2026** theo code và kết quả kiểm tra được trong workspace. Mục `[x]` có code hoặc kết quả tương ứng với đúng phần việc được mô tả. Mục `[ ]` còn việc cần làm hoặc chưa có kết quả để xác nhận.
 
+## Chạy Milestone 3 với thư mục dữ liệu chung
+
+Các lệnh chạy từ thư mục gốc của repo. [m3_paths.py](src/m3_paths.py) quản lý địa chỉ mặc định.
+
+```text
+data/milestone3/
+├── cleaned/                  # BibTeX, references, papers và báo cáo cleaning
+├── labels/                   # Manual labels, auto labels, publication splits
+├── features/run_.../
+│   ├── features/             # train_features, valid_features, test_features
+│   ├── analysis/
+│   └── COMPLETE
+└── predictions/              # matcher.joblib, predictions.parquet, evaluation/
+```
+
+```powershell
+python -m pip install -r .\src\milestone3_feature_engineering\requirements.txt
+python -m src.run_milestone3
+```
+
+Lệnh chạy theo thứ tự **cleaning → labeling và chia tập → feature engineering → huấn luyện, đánh giá và dự đoán**. Mặc định model đánh giá trên `valid`. Dùng `--evaluation-partition test` khi cần đo lần cuối trên test.
+
+```powershell
+# Khởi tạo chung một lần bằng các Parquet cũ, rồi chạy riêng Feature Engineering.
+python -m src.run_milestone3 --import-legacy
+python -m src.run_milestone3 --from features --through features
+
+# Sau khi Người 1 đã làm sạch, chạy lại Người 2 nếu bộ nhãn cần cập nhật.
+python -m src.run_milestone3 --from labeling --through labeling
+
+# Dùng lượt feature hoàn tất phù hợp với các bảng chung hiện tại.
+python -m src.run_milestone3 --from model
+```
+
+- Cleaning đọc địa chỉ nguồn M1/M2 và fulltext từ [config.json](src/m3-data-cleaning-integration/config.json). Truyền `--cleaning-config` nếu dữ liệu gốc nằm ở chỗ khác. Khi thiếu `data/input/id_ownership.csv`, cấu hình mặc định dùng hai cột ID và `member` từ `src/milestone3_feature_engineering/m3-cleaning/publication_coverage.csv` của bộ 20.000 paper hiện tại.
+- Labeling đọc `labels.csv` trong từng thư mục thành viên. Dùng `--manual-root` để chỉ định thư mục hoặc `--manual-labels` để dùng một CSV/Parquet tổng hợp đã được duyệt. Khi bộ CSV được phát hiện mặc định chưa đủ, runner dùng bảng nhãn thủ công tổng hợp có sẵn trong repo và kiểm tra lại khóa với dữ liệu sạch.
+- Lệnh `--import-legacy` lấy bộ sáu Parquet hiện có làm một snapshot. Nó dùng liên kết cứng nếu hệ thống hỗ trợ. Snapshot này đủ để chạy từ `features`. Để sinh nhãn tự động mới cần `publication_coverage.csv` của lượt cleaning tương ứng, nên hãy chạy `cleaning` trước.
+- Các lượt feature được giữ theo `run_*`. Cleaning, labeling và predictions dùng thư mục tạm khi chạy chung để công bố kết quả sau bước kiểm tra. Kết quả cũ của các bước này được lưu dưới `_previous/`. Dùng `--data-dir` để chạy một bộ dữ liệu riêng.
+
+Phần checklist bên dưới ghi lại các mốc triển khai trước đây.
+
 ## 1. Người 1 — Làm sạch và tích hợp dữ liệu
 
 - [x] Đọc `bibtex` từ M2 và `references` từ M1. Chuẩn hóa tiêu đề, tác giả, năm, DOI và arXiv ID. Xử lý dòng thiếu, trùng hoặc xung đột, rồi ghi báo cáo chất lượng.

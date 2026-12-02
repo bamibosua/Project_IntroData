@@ -18,6 +18,8 @@ import time
 
 import pandas as pd
 
+from src.m3_paths import DEFAULT_PATHS, SPLITS_PATH, PREDICTIONS_DIR
+
 from .common import (TOP_K, attach_partition, available_models, design_matrix, feature_columns, fit_on_partition,
                      load_splits, load_feature_data, mrr_report, no_candidate_labels, sorted_for_groups, labeled, MODEL_NAMES)
 
@@ -107,9 +109,9 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("compare", "tune"):
         p = sub.add_parser(name)
-        p.add_argument("--features", required=True)
-        p.add_argument("--splits", required=True)
-        p.add_argument("--out-dir", default="models")
+        p.add_argument("--features", help="Defaults to the shared completed feature run")
+        p.add_argument("--splits", default=str(SPLITS_PATH))
+        p.add_argument("--out-dir", default=str(PREDICTIONS_DIR / "tuning"))
         p.add_argument("--seed", type=int, default=42)
         p.add_argument("--feature-set", choices=[f"E{i}" for i in range(1, 7)], help="Feature experiment (default E6 for V2)")
         p.add_argument("--exclude-features", default="", help="comma-separated feature columns to leave out")
@@ -118,10 +120,11 @@ def main(argv=None) -> int:
             p.add_argument("--trials", type=int, default=30)
     args = parser.parse_args(argv)
     exclude = [c for c in args.exclude_features.split(",") if c]
+    features = args.features or DEFAULT_PATHS.feature_run()
     if args.command == "compare":
-        compare(args.features, args.splits, args.out_dir, args.seed, exclude, args.feature_set)
+        compare(features, args.splits, args.out_dir, args.seed, exclude, args.feature_set)
     else:
-        tune(args.features, args.splits, args.model, args.trials, args.out_dir, args.seed, exclude, args.feature_set)
+        tune(features, args.splits, args.model, args.trials, args.out_dir, args.seed, exclude, args.feature_set)
     return 0
 
 

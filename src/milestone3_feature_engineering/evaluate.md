@@ -82,8 +82,8 @@ python -X utf8 -m unittest src.milestone3_feature_engineering.feature_engineerin
 Chọn thư mục V2 có file `COMPLETE`, rồi dùng cùng split cho mọi thí nghiệm.
 
 ```powershell
-$run = ".\src\milestone3_feature_engineering\output\run_..."
-$splits = ".\src\milestone3_feature_engineering\input\publication_splits.parquet"
+$run = ".\data\milestone3\features\run_..."
+$splits = ".\data\milestone3\labels\publication_splits.parquet"
 $hgbParams = if ($PSVersionTable.PSVersion -lt [version]'7.3' -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
     '{\"max_iter\":30}'
 } else {

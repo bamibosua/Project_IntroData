@@ -9,12 +9,18 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 import time
 import unicodedata
 import zipfile
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from src.m3_paths import CLEANED_DIR, CLEANING_CONFIG, DEFAULT_PATHS, LEGACY_OWNERSHIP_CSV, publish_outputs, stage_outputs
 
 S = pa.string()
 SCHEMAS = {
@@ -237,11 +243,17 @@ class Sink:
 
 
 class Pipeline:
-    def __init__(self, config_path):
+    def __init__(self, config_path, *, output_dir=None):
         self.config = json.loads(config_path.read_text(encoding='utf-8-sig'))
         self.paths = {k: (config_path.parent / v).resolve() if v else None
                       for k, v in self.config['inputs'].items()}
-        self.out = (config_path.parent / self.config['output_dir']).resolve()
+        configured_output = self.config.get('output_dir')
+        default_output = config_path.parent / configured_output if configured_output else CLEANED_DIR
+        self.out = (output_dir or default_output).resolve()
+        # The bundled coverage file also preserves the assigned publication IDs and owners.
+        if (config_path == CLEANING_CONFIG and not self.paths['ownership_csv'].exists()
+                and LEGACY_OWNERSHIP_CSV.is_file()):
+            self.paths['ownership_csv'] = LEGACY_OWNERSHIP_CSV
         print(f'Config: {config_path}\nOutput: {self.out}', flush=True)
         self.opts = self.config['options']
         for key in ('batch_rows', 'shard_rows'):
@@ -338,12 +350,14 @@ class Pipeline:
         source = Source(self.paths['bibtex_source'])
         for name in source.find('cite_map.json'):
             data = json.loads(source.read(name))
-            aid = arxiv_id(data.get('publication_key'))
+            # [THÊM] M2 hiện lưu cite_map theo arXiv ID trong thư mục của paper.
+            folder, _, _ = name.rpartition('/')
+            aid = arxiv_id(data.get('publication_key')) or arxiv_id(folder.rsplit('/', 1)[-1])
             if aid not in self.owners: continue
             cov = self.coverage[aid]
-            cov['bibtex_status'] = 'empty' if not data.get('total_refs') else 'provisional'
+            cov['bibtex_status'] = 'provisional'
             groups = defaultdict(list)
-            bibname = name.rsplit('/', 1)[0] + '/' + data.get('bib_file', 'references.bib')
+            bibname = f"{folder}/{data.get('bib_file', 'references.bib')}".lstrip('/')
             if data.get('has_collision'): self.issue('m2_collision_flag', aid)
             failed_keys = set()
             for entry, error in parse_bib(source.read(bibname)):
@@ -379,11 +393,15 @@ class Pipeline:
                 row = self.merge(group, key, aid, 'bibtex_key_conflict')
                 if row:
                     self.sinks['bibtex'].add(row); cov['bibtex_clean'] += 1
-            for old, new in data.get('cite_map', {}).items():
+            aliases = data.get('cite_map', data.get(aid, {}))
+            for old, new in aliases.items():
                 if old != new:
                     self.issue('citation_alias_requires_m2_review', aid, {'source': old, 'target': new})
             # Preserve source keys. Do not apply unverified aliases or merge by similarity.
-            if cov['bibtex_clean'] == 0: self.issue('publication_without_clean_bibtex', aid)
+            if cov['bibtex_clean'] == 0:
+                if not groups and not failed_keys:
+                    cov['bibtex_status'] = 'empty'
+                self.issue('publication_without_clean_bibtex', aid)
 
     def fulltext(self):
         if not self.opts['export_fulltext']: return
@@ -531,8 +549,24 @@ class Pipeline:
             self.finish(started, error)
 
 
-if __name__ == '__main__':
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=Path(__file__).with_name('config.json'))
-    args = parser.parse_args()
-    Pipeline(args.config.resolve()).run()
+    parser.add_argument('--config', type=Path, default=CLEANING_CONFIG)
+    parser.add_argument('--output-dir', type=Path, help='Override the cleaning output directory')
+    args = parser.parse_args(argv)
+    config = args.config.resolve()
+    configured = json.loads(config.read_text(encoding='utf-8-sig'))
+    configured_output = configured.get('output_dir')
+    default_output = config.parent / configured_output if configured_output else CLEANED_DIR
+    destination = (args.output_dir or default_output).resolve()
+    if destination == CLEANED_DIR:
+        # [THÊM] Đổi kết quả chung sau khi cleaning chạy xong.
+        with stage_outputs(DEFAULT_PATHS) as stage:
+            Pipeline(config, output_dir=stage / 'cleaned').run()
+            publish_outputs(DEFAULT_PATHS, stage, ('cleaned',))
+    else:
+        Pipeline(config, output_dir=destination).run()
+
+
+if __name__ == '__main__':
+    main()

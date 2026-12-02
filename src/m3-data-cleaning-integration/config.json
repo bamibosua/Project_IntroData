@@ -1,12 +1,11 @@
 {
   "inputs": {
-    "papers_root": "../../data/output/papers",
+    "papers_root": "../../papers",
     "ownership_csv": "../../data/input/id_ownership.csv",
-    "bibtex_source": "../reference_output/reference_output",
-    "fulltext_source": "../dedup_fulltext/dedup_fulltext",
+    "bibtex_source": "../../../reference_output",
+    "fulltext_source": "../../data/output/dedup_fulltext",
     "predictions_parquet": null
   },
-  "output_dir": "data/m3-cleaning",
   "options": {
     "export_fulltext": true,
     "exclude_incomplete_references": true,
