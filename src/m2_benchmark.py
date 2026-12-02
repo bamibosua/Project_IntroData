@@ -44,6 +44,7 @@ class Benchmark:
         self.t0 = time.perf_counter()
         self.papers, self.errors = {}, set()
         self.rss, self.disk_peak = [], None
+        self._papers_bytes = None
         self.lock, self.stop = threading.Lock(), threading.Event()
         self.thread = threading.Thread(target=self.sample, name="m2-benchmark", daemon=True)
         self.disk_thread = threading.Thread(target=self.sample_disk, name="m2-disk", daemon=True)
@@ -88,7 +89,10 @@ class Benchmark:
 
     def measure_disk(self):
         try:
-            size = tree_bytes(self.root / "data")
+            data_dir = self.root / "data"
+            if self._papers_bytes is None:
+                self._papers_bytes = tree_bytes(data_dir / "output" / "papers")
+            size = self._papers_bytes + tree_bytes(data_dir, exclude_names=("papers",))
             self.disk_peak = max(self.disk_peak or 0, size)
         except OSError:
             self.errors.add("disk_sampling_incomplete")
