@@ -6,8 +6,8 @@ import re
 from hashlib import blake2b
 
 # [SỬA] Import theo cấu trúc package mới của pipeline.
-from .reference_diagnostics import iter_reference_sections
-from .reference_extractor import read_balanced_group
+from .reference_extractor import _BIBLIOGRAPHIC_DETAIL, iter_reference_sections, read_balanced_group
+from ..processing.reference_parser import parse_manual_text, parse_reference
 
 
 _CSL_ENV = re.compile(
@@ -18,88 +18,48 @@ _CSL_ANCHOR = re.compile(r"\\hypertarget\s*\{ref-([^{}]+)\}\s*\{\s*\}")
 _CSL_INLINE = re.compile(r"\\CSLRightInline\s*\{")
 _BIBENTRY = re.compile(r"\\bibentry\s*\{")
 _ENTRY_ANCHOR = re.compile(r"^\s*\\hypertarget\s*\{([^{}]+)\}\s*\{\s*\}")
+# Boundaries for visible labels and layout commands inside a References section.
 _LABEL = re.compile(
-    r"^\s*(?:\\noindent\s*)?(?:\{\[\}([\w.-]+)\{\]\}|\[([\w.-]+)\]|(\d+)[.)])\s*"
+    r"^\s*(?:\{\[\}([\w. -]+)\{\]\}|(?:\[|\\lbrack\s*)([\w. -]+)\]|"
+    r"\{\s*(\d+)[.)]\s*\}|(\d+)[.)])\s*"
 )
+_ITEM = re.compile(r"^\\item\b(?:\s*\[((?:\{[^{}]*\}|[^\]{}])+)\]|\s*\{\s*\})?\s*")
+_ITEM_START = r"\\(?:item|hypertarget|noindent|qquad|lbrack)\b|\{\s*\d+[.)]\s*\}|\{\[\}\d+\{\]\}|\[\d+\]|\d+[.)]\s"
 _SEPARATORS = re.compile(
     r"\\newline\b\s*\\newline\b|\\par\b\s*\\(?:smallskip|medskip|bigskip)\b"
-    r"|\n[ \t]*\n|\n(?=[ \t]*\\noindent\s*\[)"
+    r"|\\par\b\s*\\vspace\*?\s*\{[^{}]*\}|\n[ \t]*\n"
+    r"|\\\\[ \t]*\n(?=[ \t]*[^\n,\\]+,\s*(?:[A-Z]\.|[A-Z][a-z]+\b))"
+    rf"|\n(?=[ \t]*(?:{_ITEM_START}))"
 )
-_AUTHOR_YEAR = re.compile(
-    r"^(?P<author>[A-ZÀ-ÖØ-Þ][^()]{2,300}?)"
-    r"(?:\s*\((?P<parenthesized>(?:18|19|20)\d{2})[a-z]?\)\s*[.,]?"
-    r"|,\s*(?P<comma_year>(?:18|19|20)\d{2})[a-z]?\.)\s*(?P<body>.+)$"
+_ENTRY_LAYOUT = re.compile(
+    r"^(?:\s*\\(?:noindent|qquad|quad|small|medskip|bigskip|raggedright)\b|"
+    r"\s*\\hang(?:indent|after)\s*=\s*[+-]?\d+(?:\.\d+)?(?:em|ex|pt|cm|mm|in)?(?=\s|\\))*\s*",
 )
-_YEAR = re.compile(r"\b(?:18|19|20)\d{2}\b")
-_SENTENCE_BREAK = re.compile(r"(?<!\b[A-Z])\.\s+")
+_LAYOUT_ENV = re.compile(
+    r"(?m)^[ \t]*\\(?:begin|end)\{(?:hangparas|hangref|sloppypar)\}"
+    r"(?:[ \t]*\{[^{}]*\}){0,2}[ \t]*$"
+)
 _VANCOUVER = re.compile(
     r"^(?P<authors>[^.]+?\b[A-Z]{1,5}(?:,\s*et al)?)\.\s+"
     r"(?P<title>.+?)\.\s+(?P<journal>.+?)\.\s+(?P<year>(?:18|19|20)\d{2})\b"
 )
-_TITLE_QUOTED = re.compile(r"\x60\x60(.+?)''|“(.+?)”|(?<!\\)\"(.+?)(?<!\\)\"")
-_EMPH = re.compile(r"\\(?:emph|textit)\s*\{")
-
-
-def _metadata(raw: str, *, csl: bool) -> dict:
-    # [THÊM] Ưu tiên tiêu đề có định dạng rõ ràng và năm đi kèm nhóm tác giả.
-    flat = " ".join(raw.split())
-    author_year = _AUTHOR_YEAR.match(flat)
+def build_manual_reference(raw: str, key: str | None, source_file: str, *, csl: bool = False) -> dict:
+    # A CSL Vancouver entry has explicit sentence boundaries. For other manual
+    # formats the shared parser reads the original TeX before choosing any fields.
     fields = {}
-    body = flat
-    if csl and (vancouver := _VANCOUVER.match(flat)):
+    if csl and (vancouver := _VANCOUVER.match(" ".join(raw.split()))):
         authors = vancouver["authors"].split(", ")
-        return {
+        fields = {
             "authors": authors, "author_text": " and ".join(authors),
             "title": vancouver["title"], "journal": vancouver["journal"],
             "year": int(vancouver["year"]),
         }
-    if author_year and _SENTENCE_BREAK.search(author_year["author"]):
-        author_year = None
-    if author_year:
-        fields["author_text"] = author_year["author"].strip(" ,.")
-        fields["year"] = int(author_year["parenthesized"] or author_year["comma_year"])
-        body = author_year["body"]
-
-    quoted = _TITLE_QUOTED.search(body)
-    emphasis = _EMPH.match(body)
-    if quoted:
-        fields["title"] = next(group for group in quoted.groups() if group).strip(" .,:")
-        if csl and not author_year:
-            fields["author_text"] = body[:quoted.start()].strip(" ,.")
-    elif emphasis:
-        title, _ = read_balanced_group(body, emphasis.end() - 1)
-        if title:
-            fields["title"] = title.strip(" .,:")
-    else:
-        parts = _SENTENCE_BREAK.split(body)
-        if author_year:
-            fields["title"] = parts[0].strip(" .,:")
-        elif len(parts) >= 3 and _YEAR.search(body):
-            fields["author_text"], fields["title"] = parts[:2]
-            # CSL dạng Vancouver thường đặt năm sau tên tạp chí.
-            if csl and (year := _YEAR.search(" ".join(parts[2:]))):
-                fields["year"] = int(year.group())
-                if not _YEAR.search(parts[2]):
-                    fields["journal"] = parts[2].strip(" .,:")
-
-    if author_text := fields.get("author_text"):
-        authors = [
-            part.strip(" ,") for part in re.split(r"\s+(?:and|\\&)\s+", author_text)
-            if part.strip(" ,")
-        ]
-        fields.update(authors=authors, author_text=" and ".join(authors))
-    return fields
-
-
-def _record(raw: str, key: str | None, source_file: str, *, csl: bool = False) -> dict:
-    # [THÊM] Key tự sinh dựa trên nội dung để giữ ổn định giữa các phiên bản.
     if not key:
         digest = blake2b(" ".join(raw.split()).encode("utf-8"), digest_size=6).hexdigest()
         key = f"manual_{digest}"
     return {
-        **_metadata(raw, csl=csl),
+        **fields,
         "citation_key": key.strip(),
-        "entry_type": "misc",
         "raw_content": raw,
         "source_file": source_file,
     }
@@ -119,7 +79,7 @@ def _csl_references(text: str, source_file: str) -> list[dict]:
                 raw = re.sub(r"\\leavevmode(?:\\vadjust\s+pre\s*\{)?\s*$", "", body)
                 raw = _LABEL.sub("", raw.strip())
             if raw and raw.strip():
-                entries.append(_record(raw.strip(), anchor[1], source_file, csl=True))
+                entries.append(build_manual_reference(raw.strip(), anchor[1], source_file, csl=True))
     return entries
 
 
@@ -130,7 +90,7 @@ def _bibentry_references(text: str, source_file: str) -> list[dict]:
         if body and (anchor := _ENTRY_ANCHOR.match(body)):
             raw = body[anchor.end():].strip()
             if raw:
-                entries.append(_record(raw, anchor[1], source_file))
+                entries.append(build_manual_reference(raw, anchor[1], source_file))
     return entries
 
 
@@ -139,17 +99,41 @@ def _plain_references(text: str, source_file: str) -> list[dict]:
     for _, block in iter_reference_sections(text):
         block = re.sub(r"^\s*(?:\\label\{[^{}]*\})?\}?\s*", "", block)
         block = re.sub(r"(?m)^[ \t]*\\addcontentsline\{[^{}]*\}\{[^{}]*\}\{[^{}]*\}[ \t]*$", "", block)
+        block = _LAYOUT_ENV.sub("", block)
         for part in _SEPARATORS.split(block):
-            raw = part.strip()
-            label = _LABEL.match(raw)
-            if label:
-                raw = raw[label.end():].strip()
-            if len(raw) < 20:
+            raw = _ENTRY_LAYOUT.sub("", part.strip(), count=1)
+            key = None
+            item = _ITEM.match(raw)
+            if item:
+                label = item[1] or ""
+                label = re.sub(r"\\[A-Za-z]+|[{}\[\]]", "", label).strip()
+                key = "_".join(label.split()) or None
+                raw = raw[item.end():]
+            if marker := _ENTRY_ANCHOR.match(raw) or _LABEL.match(raw):
+                key = "_".join(next(group for group in marker.groups() if group).split())
+                raw = raw[marker.end():]
+            raw = re.sub(r"\\{2}(?:\[[^\]]+\])?\s*$", "", raw).strip()
+            if not raw:
                 continue
-            if label and _YEAR.search(raw):
-                entries.append(_record(raw, next(group for group in label.groups() if group), source_file))
-            elif _AUTHOR_YEAR.match(" ".join(raw.split())):
-                entries.append(_record(raw, None, source_file))
+            fields = parse_manual_text(raw)
+            entry = build_manual_reference(raw, key, source_file)
+            if fields:
+                entry["manual_fields"] = fields
+                entries.append(entry)
+            elif (key and key.isdecimal() and any(char.isalpha() for char in raw)) or (
+                (key or item) and (_BIBLIOGRAPHIC_DETAIL.search(raw) or re.search(r"\b(?:18|19|20)\d{2}\b", raw))
+            ):
+                entries.append(entry)
+            elif not (key or item):
+                # For an unlabelled paragraph, require names plus a second
+                # bibliographic field before promoting it to a reference.
+                parsed = parse_reference({**entry, "aas_bibliography": True})
+                if parsed["authors"] and (parsed["title"] or parsed["year"] and (
+                    parsed["venue"] or parsed["entry_type"] == "techreport" and parsed.get("number")
+                )):
+                    if "parsed_as_aas_journal" in parsed["parse_notes"]:
+                        entry["aas_bibliography"] = True
+                    entries.append(entry)
     return entries
 
 

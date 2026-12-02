@@ -6,23 +6,11 @@ import re
 from pathlib import Path
 
 # [SỬA] Import theo cấu trúc package mới của pipeline.
-from .reference_extractor import remove_latex_comments
+from .reference_extractor import find_unkeyed_bibitems, iter_reference_sections, remove_latex_comments
 from ..exporting.reference_output_layout import EMPTY_MERGED_TEX, MANUAL_REFERENCES
 
 
 # [THÊM] Dùng heading nguyên cụm và dấu hiệu trong nội dung để tìm reference viết tay.
-_REFERENCE_TITLES = r'(?:references?(?: and notes)?|bibliography|works cited|literature cited|reference list)'
-_MANUAL_HEADING_RE = re.compile(
-    r'^[ \t]*(?:(?:\\(?:chapter|section|subsection|subsubsection|paragraph|textbf|textsc|centerline)'
-    r'\*?(?:\[[^\]\n]*\])?[ \t]*\{|\{[ \t]*\\(?:bfseries|bf|large)\b)'
-    rf'[ \t]*(?P<wrapped>{_REFERENCE_TITLES})[ \t]*\}}'
-    rf'|(?P<plain>{_REFERENCE_TITLES})[ \t]*:?[ \t]*$)',
-    re.IGNORECASE | re.MULTILINE,
-)
-_MANUAL_STOP_RE = re.compile(
-    r'^[ \t]*\\(?:chapter|section|subsection|subsubsection|appendix)\b|\\end[ \t]*\{document\}',
-    re.MULTILINE,
-)
 _STRUCTURED_REF_RE = re.compile(
     r'\\(?:bibitem|harvarditem|reference|refitem|bib|bibliography|addbibresource|printbibliography)\b'
     r'|^[ \t]*@[a-z][\w-]*[ \t]*[{(]',
@@ -44,15 +32,20 @@ _AUTHOR_START_RE = re.compile(
 _REF_YEAR_RE = re.compile(r'\b(?:19|20)\d{2}[a-z]?\b')
 
 
-def iter_reference_sections(text: str):
-    # [THÊM] Dùng cùng ranh giới danh mục cho chẩn đoán và trích xuất.
-    for heading in _MANUAL_HEADING_RE.finditer(text):
-        boundary = _MANUAL_STOP_RE.search(text, heading.end())
-        yield heading, text[heading.end():boundary.start() if boundary else len(text)]
-
-
 def manual_reference_evidence(text: str) -> dict:
     """Return review evidence for a likely hand-written bibliography block."""
+    # [THÊM] Nhận danh mục viết tay có bibitem rỗng ngay cả khi thiếu heading.
+    if unkeyed := find_unkeyed_bibitems(text):
+        first, end = unkeyed[0]
+        if len(unkeyed) > 1:
+            end = min(end, unkeyed[1][0].start())
+        return {
+            "format": "unkeyed_bibitem",
+            "heading": "thebibliography",
+            "heading_line": text.count("\n", 0, first.start()) + 1,
+            "label_count": len(unkeyed),
+            "preview": " ".join(text[first.end():end].lstrip()[:330].split()),
+        }
     for heading, block in iter_reference_sections(text):
         if _STRUCTURED_REF_RE.search(block):
             continue
@@ -68,7 +61,7 @@ def manual_reference_evidence(text: str) -> dict:
         )
         if label_count or identifier_count or author_year_lines:
             return {
-                'heading': heading.group('wrapped') or heading.group('plain'),
+                'heading': heading.group('wrapped') or heading.group('plain') or heading[0].strip(),
                 'heading_line': text.count('\n', 0, heading.start()) + 1,
                 'label_count': label_count,
                 'identifier_count': identifier_count,

@@ -9,7 +9,7 @@ Per-publication output:
 Papers awaiting diagnosis are directly under papers_without_ref/.
 
 Each paper folder contains references.bib and cite_map.json.
-The output root receives bibtex.jsonl for the completed run.
+The output root receives bibtex.jsonl and reference_statistics.json.
 
 Source precedence for each paper version:
     1. parsed_structure/<paper>/<version>/merged.tex
@@ -17,7 +17,7 @@ Source precedence for each paper version:
     3. matching .bbl files IN THAT SAME papers/ folder (fallback)
 
 The existing parser, normalizer, deduplicator and BibTeX exporter are preserved.
-No original .bib copies are produced. One root-level JSON run report is created.
+No original .bib copies are produced.
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ if not __package__:
 
 
 # [MOI] Tìm và đọc .bib gốc trong papers/ theo đúng arxiv_id và version.
-from .extraction.citation_extractor import collect_version_citation_keys
+from .extraction.citation_extractor import collect_version_citation_keys, find_included_reference_files
 from .extraction.papers_bib_loader import (
     NOCITE_ALL_MAX_BYTES,
     NOCITE_ALL_MAX_ENTRIES,
@@ -52,11 +52,13 @@ from .extraction.papers_bib_loader import (
 from .extraction.reference_extractor import extract_bibitems
 from .processing.reference_parser import parse_reference
 from .processing.reference_normalizer import normalize_reference
+from .processing.reference_quality import reference_field_issues
 from .processing.reference_deduplicator import deduplicate_references, build_cite_map
 from .exporting.reference_exporter import export_bibtex
 from .extraction.reference_diagnostics import diagnose_no_references, merged_tex_path
 from .exporting.reference_output_layout import (
-    NO_REF_GROUPS, PAPER_OUTPUT_GROUPS, PAPERS_WITHOUT_REF, place_paper_output,
+    NO_REF_GROUPS, PAPER_OUTPUT_GROUPS, PAPERS_WITHOUT_REF, move_legacy_reference_reports,
+    place_paper_output, reference_reports_dir,
 )
 
 
@@ -191,6 +193,36 @@ def _remove_legacy_root_reports(output_dir: Path) -> None:
             candidate.unlink()
 
 
+def _report_reference_issue(report: TextIO, issue: dict, *, show: bool) -> None:
+    # Use the same record for the JSONL and terminal so the key matches its fields.
+    report.write(json.dumps(issue, ensure_ascii=False) + "\n")
+    if not show:
+        return
+
+    location = f"{issue['arxiv_id']} {issue['version']}"
+    if issue["code"] == "FIELD_CHECK":
+        location += f"/{issue.get('citation_key') or '?'}"
+        labels = [f"missing_{field}" for field in issue["missing"]] + issue["suspicious"]
+        description = " ".join(labels)
+    else:
+        description = issue["code"]
+        if detail := issue.get("detail"):
+            description += " " + " ".join(detail.split())[:200]
+    print(f"[REF CHECK] {location} {description}")
+
+
+def _write_reference_issue_array(source: Path, destination: TextIO) -> None:
+    # Reuse the JSONL records to build a regular JSON array without loading the full report.
+    destination.write("[")
+    separator = "\n"
+    with source.open(encoding="utf-8") as entries:
+        for line in entries:
+            destination.write(separator)
+            destination.write("  " + line.rstrip("\n"))
+            separator = ",\n"
+    destination.write("\n]\n")
+
+
 def process_dataset(
     root_dir: Path,
     output_dir: Path,
@@ -200,6 +232,7 @@ def process_dataset(
     *,
     statistics_path: Path | None = None,
     verbose: bool = False,
+    error_limit: int | None = 0,
 ) -> dict[str, int]:
     root_dir = Path(root_dir).resolve()
     output_dir = Path(output_dir).resolve()
@@ -231,24 +264,52 @@ def process_dataset(
     for group in NO_REF_GROUPS:
         (output_dir / PAPERS_WITHOUT_REF / group).mkdir(parents=True, exist_ok=True)
     _remove_legacy_root_reports(output_dir)
+    move_legacy_reference_reports(output_dir)
+    reports_dir = reference_reports_dir(output_dir)
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    root_statistics = output_dir / "reference_statistics.json"
 
     # [THÊM] Ghi dần vào file tạm và chỉ công bố JSONL khi cả lượt chạy hoàn tất.
     jsonl_path = output_dir / "bibtex.jsonl"
+    field_error_path = reports_dir / "reference_field_errors.jsonl"
+    field_error_json_path = field_error_path.with_suffix(".json")
     temporary_path = None
+    temporary_error_path = None
+    temporary_error_json_path = None
     try:
         with NamedTemporaryFile(
             mode="w", encoding="utf-8", newline="\n", dir=output_dir,
             prefix=".bibtex-", suffix=".tmp", delete=False,
-        ) as jsonl:
+        ) as jsonl, NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=output_dir,
+            prefix=".reference-field-errors-", suffix=".tmp", delete=False,
+        ) as field_errors:
             temporary_path = Path(jsonl.name)
+            temporary_error_path = Path(field_errors.name)
             summary = _process_paper_dirs(
-                paper_dirs, output_dir, jsonl, root_dir=root_dir, papers_dir=papers_dir,
-                max_papers=max_papers, statistics_path=statistics_path, verbose=verbose,
+                paper_dirs, output_dir, jsonl, field_errors, root_dir=root_dir, papers_dir=papers_dir,
+                max_papers=max_papers, statistics_path=root_statistics, verbose=verbose,
+                error_limit=error_limit, reports_dir=reports_dir,
             )
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=output_dir,
+            prefix=".reference-field-errors-", suffix=".json.tmp", delete=False,
+        ) as field_errors_json:
+            temporary_error_json_path = Path(field_errors_json.name)
+            _write_reference_issue_array(temporary_error_path, field_errors_json)
         temporary_path.replace(jsonl_path)
+        temporary_error_path.replace(field_error_path)
+        temporary_error_json_path.replace(field_error_json_path)
+        if statistics_path is not None and statistics_path.resolve() != root_statistics:
+            statistics_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root_statistics, statistics_path)
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+        if temporary_error_path is not None:
+            temporary_error_path.unlink(missing_ok=True)
+        if temporary_error_json_path is not None:
+            temporary_error_json_path.unlink(missing_ok=True)
     print("[BIBTEX JSONL]", jsonl_path)
     return summary
 
@@ -257,13 +318,17 @@ def _process_paper_dirs(
     paper_dirs: list[Path],
     output_dir: Path,
     jsonl: TextIO,
+    field_errors: TextIO,
     *,
     root_dir: Path,
     papers_dir: Path | None,
     max_papers: int | None,
     statistics_path: Path | None,
     verbose: bool = False,
+    error_limit: int | None = 0,
+    reports_dir: Path | None = None,
 ) -> dict[str, int]:
+    reports_dir = output_dir if reports_dir is None else reports_dir
     # [MOI - JSON] Bộ đếm tổng hợp cho trường "summary" trong báo cáo.
     count_with_refs = 0  # Số bài có ít nhất 1 reference SAU dedup.
     total_versions = 0  # Tổng số version đã duyệt.
@@ -284,6 +349,8 @@ def _process_paper_dirs(
     reference_issue_counts: Counter[str] = Counter()
     bbl_issue_counts: Counter[str] = Counter()  # [THÊM] Đếm lỗi chuyển đổi .bbl.
     papers_total = len(paper_dirs)
+    checked_papers_with_issues = 0
+    field_issue_counts: Counter[str] = Counter()
 
     for paper_index, paper_dir in enumerate(paper_dirs, start=1):
         paper = paper_dir.name
@@ -292,6 +359,8 @@ def _process_paper_dirs(
         version_report: dict[str, dict] = {}
         paper_bib_seen = 0
         paper_bib_skipped = 0
+        paper_field_issue_counts: Counter[str] = Counter()
+        show_issues = verbose or error_limit is None or checked_papers_with_issues < error_limit
 
         for version_dir in sorted(p for p in paper_dir.iterdir() if p.is_dir()):
             version = version_dir.name
@@ -318,7 +387,8 @@ def _process_paper_dirs(
                 result: list[dict] = []
                 for ref in raw_refs:
                     try:
-                        result.append(normalize_reference(parse_reference(ref)))
+                        parsed = parse_reference(ref, previous_reference=result[-1] if result else None)
+                        result.append(normalize_reference(parsed))
                     except Exception as exc:
                         msg = f"{type(exc).__name__}: {exc}"
                         errors.append(f"{source_label}/parse_reference: {msg}")
@@ -342,7 +412,24 @@ def _process_paper_dirs(
                     source_checks["parsed_structure"] = "read_error"
                     errors.append(f"{tex_path}: {type(exc).__name__}: {exc}")
 
-            bib_stats = {"entries_seen": 0, "entries_kept": 0, "entries_skipped_uncited": 0}
+            # A bibliography explicitly included from another source file belongs to this version.
+            if not normalized and has_merged_tex and papers_dir is not None:
+                try:
+                    includes = find_included_reference_files(tex_path, papers_dir, paper, version)
+                    if includes:
+                        raw, read_errors = _read_reference_files(includes, extract_bibitems)
+                        errors.extend(read_errors)
+                        normalized = try_normalize(raw, "papers/include")
+                        source_checks["papers_include"] = (
+                            "references_found" if normalized else "read_error" if read_errors else "no_references"
+                        )
+                        if normalized:
+                            source = "papers/include"
+                except OSError as exc:
+                    source_checks["papers_include"] = "read_error"
+                    errors.append(f"papers/include: {type(exc).__name__}: {exc}")
+
+            bib_stats = {"entries_seen": 0, "entries_kept": 0, "entries_skipped_uncited": 0, "entries_malformed": 0}
             bib_filter_mode = None
 
             # 2) Existing original .bib extractor, filtered by \cite keys from TeX.
@@ -385,6 +472,8 @@ def _process_paper_dirs(
                                 lambda p: parse_papers_bib_file(p, citation_keys=active_keys, stats=bib_stats),
                             )
                             errors.extend(read_errors)
+                            if bib_stats["entries_malformed"]:
+                                errors.append(f"papers/.bib: {bib_stats['entries_malformed']} malformed cited entries")
                             normalized = try_normalize(raw, "papers/.bib")
                             if normalized:
                                 source_checks["papers_bib"] = "references_found"
@@ -442,6 +531,23 @@ def _process_paper_dirs(
                                     f"First error: {failures[0]}",
                         })
 
+            # Print one line per affected citation before dedup, including every missing field.
+            issue_location = {"arxiv_id": publication_id(paper), "version": version, "source": source}
+            for ref in normalized:
+                checks = reference_field_issues(ref)
+                if not any(checks.values()):
+                    continue
+                _report_reference_issue(field_errors, {
+                    **issue_location, "code": "FIELD_CHECK",
+                    "citation_key": ref.get("citation_key"), "file": ref.get("source_file"),
+                    # Auto-generated keys may not exist in TeX. Include a short search excerpt.
+                    "source_excerpt": " ".join((ref.get("raw_content") or "").split())[:250],
+                    **checks,
+                }, show=show_issues)
+                for field in checks["missing"]:
+                    paper_field_issue_counts[f"missing_{field}"] += 1
+                paper_field_issue_counts.update(checks["suspicious"])
+
             version_references[version] = normalized
             if not normalized:
                 versions_with_no_refs += 1
@@ -476,6 +582,28 @@ def _process_paper_dirs(
                 reference_issue_counts[issue] += 1
                 version_report[version]["reference_issue"] = issue
                 version_report[version]["note"] = "No references were extracted from the checked sources."
+                if has_merged_tex or any(
+                    state not in {"not_configured", "not_checked", "no_bib_files", "no_bbl_files"}
+                    for name, state in source_checks.items() if name != "parsed_structure"
+                ):
+                    _report_reference_issue(field_errors, {
+                        **issue_location, "code": issue, "source_checks": source_checks,
+                    }, show=show_issues)
+                    paper_field_issue_counts[issue] += 1
+            # Keep recoverable read and parse failures visible even when a fallback succeeds.
+            for error in errors:
+                if error.startswith("NOCITE_ALL_SKIPPED_LARGE_BIB"):
+                    code = "BIB_LIMIT"
+                else:
+                    code = "SOURCE_ERROR"
+                _report_reference_issue(field_errors, {
+                    **issue_location, "code": code, "detail": error,
+                }, show=show_issues)
+                paper_field_issue_counts[code] += 1
+
+        if paper_field_issue_counts:
+            checked_papers_with_issues += 1
+            field_issue_counts.update(paper_field_issue_counts)
 
         # [SỬA] Thay cảnh báo key cũ bằng audit theo bài, nhóm ref và phiên bản.
         # Do not pass cite_map_dir: the old helper deletes cite_map.json when empty.
@@ -598,6 +726,8 @@ def _process_paper_dirs(
             # [THÊM] Tổng hợp audit cho toàn bộ lần chạy.
             "papers_with_dedup_issues": papers_with_dedup_issues,
             "dedup_issue_counts": dict(sorted(dedup_issue_counts.items())),
+            "papers_with_field_or_source_issues": checked_papers_with_issues,
+            "field_or_source_issue_counts": dict(field_issue_counts.most_common()),
             "reference_issue_counts": dict(sorted(reference_issue_counts.items())),  # [THÊM]
             "bbl_conversion_issue_counts": dict(sorted(bbl_issue_counts.items())),
             "papers_without_refs_by_group": dict(sorted(no_ref_group_counts.items())),  # [THÊM]
@@ -606,16 +736,14 @@ def _process_paper_dirs(
     }
     # [MOI - JSON] Chỉ tạo 1 file thống kê CHUNG tại root reference_output/.
     # Trong từng thư mục bài vẫn chỉ có references.bib và cite_map.json.
-    report_path = output_dir / "reference_processing_summary.json"  # Đường dẫn file báo cáo.
+    report_path = reports_dir / "reference_processing_summary.json"  # Đường dẫn file báo cáo.
     # [MOI - JSON] Ghi JSON: UTF-8, giữ Unicode, thụt lề 2 spaces.
     report_path.write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    print("[REPORT]", report_path)  # In vị trí file vừa tạo.
     # [NEW] Reusable ID list for export_papers_without_ref.py (same JSON array format).
-    no_ref_path = output_dir / "no_reference_paper_ids.json"
+    no_ref_path = reports_dir / "no_reference_paper_ids.json"
     no_ref_path.write_text(json.dumps(no_ref_paper_ids, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[NO_REF REPORT] {no_ref_path} ({len(no_ref_paper_ids)} papers)")
     # [THÊM] File thống kê dùng cùng dữ liệu với báo cáo của lần chạy này.
     if statistics_path is not None:
         _write_reference_statistics(
@@ -639,12 +767,21 @@ def _process_paper_dirs(
         f"(of {total_bib_entries_seen:,} seen)\n"
         f"  Papers with dedup issues: {papers_with_dedup_issues:,}"
     )
+    if verbose or error_limit != 0:
+        print(
+            f"[REF CHECK SUMMARY] {checked_papers_with_issues:,}/{papers_total:,} papers to review | "
+            + " ".join(f"{code}={count:,}" for code, count in field_issue_counts.most_common())
+        )
     return summary
 
 
 if __name__ == "__main__":
     # [SỬA] Đọc parsed_structure và papers từ thư mục gốc của repo.
-    default_root = PROJECT_DIR / "parsed_structure" / "parsed_structure"
+    default_root = PROJECT_DIR / "parsed_structure"
+    # Support both the direct layout and the older nested archive layout.
+    nested_root = default_root / "parsed_structure"
+    if nested_root.is_dir():
+        default_root = nested_root
     default_papers = PROJECT_DIR / "papers"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=default_root)
@@ -654,12 +791,32 @@ if __name__ == "__main__":
                         help="Folder containing original .bib and .bbl files")
     # [MOI] Giới hạn số bài để test; mặc định xử lý tất cả.
     parser.add_argument("--max-papers", type=int, default=None, help="Process N papers for testing")
+    retry = parser.add_mutually_exclusive_group()
+    retry.add_argument("--manual-only", action="store_true",
+                       help="Retry papers classified as manual references in the existing output")
+    retry.add_argument("--unclassified-only", action="store_true",
+                       help="Retry unclassified papers from the existing reference output")
     parser.add_argument("--verbose", action="store_true", help="Print per-paper details")
+    parser.add_argument("--error-limit", type=int, default=0,
+                        help="Show checks for the first N affected papers (default: 0)")
     # Accept previous command-line option without copying any files.
     parser.add_argument("--no-copy-source-bibs", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.error_limit is not None and args.error_limit < 0:
+        parser.error("--error-limit must be non-negative")
     # [THÊM] Chỉ lần chạy toàn bộ corpus của dự án cập nhật JSON trong Jupyter Book.
     output_dir = Path(args.output)
+    # [THEM] Reuse the previous classification while preserving the rest of the corpus.
+    if args.manual_only or args.unclassified_only:
+        if args.max_papers is not None:
+            parser.error("A retry uses the saved list and cannot be combined with --max-papers")
+        from .manual_retry import retry_manual_references
+
+        retry_manual_references(
+            args.root, output_dir, args.papers_dir, verbose=args.verbose, error_limit=args.error_limit,
+            unclassified=args.unclassified_only,
+        )
+        raise SystemExit(0)
     report_dir = WORKSPACE_DIR / "Report_Intro_Data"
     statistics_path = output_dir / "reference_statistics.json"
     if args.max_papers is None and args.root.resolve() == default_root.resolve() and report_dir.is_dir():
@@ -671,4 +828,5 @@ if __name__ == "__main__":
         max_papers=args.max_papers,
         statistics_path=statistics_path,
         verbose=args.verbose,
+        error_limit=args.error_limit,
     )

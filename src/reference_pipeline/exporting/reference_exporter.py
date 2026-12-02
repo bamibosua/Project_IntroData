@@ -10,7 +10,7 @@ from typing import TextIO
 from ..extraction.reference_extractor import read_balanced_group
 
 VALID_TYPES = {
-    "article", "book", "inproceedings", "phdthesis",
+    "article", "book", "inproceedings", "incollection", "phdthesis",
     "mastersthesis", "techreport", "manual", "misc",
 }
 
@@ -26,8 +26,12 @@ FIELD_ORDER_BY_TYPE: dict[str, list[str]] = {
         "publisher", "address", "year", "isbn", "doi", "url", "note",
     ],
     "inproceedings": [
-        "title", "author", "booktitle", "series", "volume",
+        "title", "author", "editor", "booktitle", "series", "volume",
         "pages", "publisher", "year", "month", "doi", "organization", "note",
+    ],
+    "incollection": [
+        "title", "author", "editor", "booktitle", "series", "volume",
+        "pages", "publisher", "address", "year", "doi", "url", "note",
     ],
     "phdthesis": [
         "title", "author", "year", "school", "doi", "url", "note",
@@ -60,13 +64,19 @@ def _clean_value(value, escape: bool = True) -> str:
     """Bỏ khoảng trắng thừa, cân bằng ngoặc, escape ký tự đặc biệt.
     Không escape {} vì có thể dùng để bảo vệ chữ hoa (vd {NASA})."""
     text = re.sub(r"\s+", " ", str(value)).strip()
+    # An unmatched final backslash would escape the field's closing brace.
+    trailing_slashes = len(text) - len(text.rstrip("\\"))
+    if trailing_slashes % 2:
+        text = text[:-1].rstrip()
     depth = 0
-    for ch in text:
+    for token in re.finditer(r"\\.|[{}]", text):
+        ch = token[0]
         depth += 1 if ch == "{" else -1 if ch == "}" else 0
         if depth < 0:
             break
     if depth != 0:
-        text = text.replace("{", "").replace("}", "")
+        # Drop unmatched grouping braces but preserve escaped literal braces.
+        text = re.sub(r"(\\.)|[{}]", lambda m: m[1] or "", text)
     if escape:
         text = _escape_special(text)
     return text
@@ -114,12 +124,12 @@ def _build_fields(ref: dict, entry_type: str) -> dict:
 
     if entry_type == "article":
         journal = journal or venue
-    elif entry_type in {"inproceedings"}:
+    elif entry_type in {"inproceedings", "incollection"}:
         booktitle = booktitle or venue
 
     if journal and entry_type in {"article", "misc"}:
         fields["journal"] = journal
-    if booktitle and entry_type == "inproceedings":
+    if booktitle and entry_type in {"inproceedings", "incollection"}:
         fields["booktitle"] = booktitle
 
     # Số học chung
@@ -149,11 +159,17 @@ def _build_fields(ref: dict, entry_type: str) -> dict:
         if ref.get("publisher"):
             fields["publisher"] = ref["publisher"]
 
-    # --- @inproceedings: series, organization, month ---
-    if entry_type == "inproceedings":
-        for key in ("series", "organization", "month"):
+    # Container metadata for conference papers and chapters.
+    if entry_type in {"inproceedings", "incollection"}:
+        for key in ("series", "organization", "month", "address", "editor"):
             if ref.get(key):
                 fields[key] = str(ref[key])
+
+    # Preserve an explicitly stated report institution or citation credit.
+    if entry_type == "techreport" and ref.get("institution"):
+        fields["institution"] = ref["institution"]
+    if ref.get("note"):
+        fields["note"] = ref["note"]
 
     # --- @manual: organization ---
     if entry_type == "manual":
@@ -176,7 +192,7 @@ def _build_fields(ref: dict, entry_type: str) -> dict:
         fields["url"] = ref["url"]
 
     # misc không có title: giữ lại nội dung gốc (đã bỏ lệnh LaTeX)
-    if entry_type == "misc" and not fields.get("title"):
+    if entry_type == "misc" and not (fields.get("title") or fields.get("note")):
         raw = ref.get("raw_content", "")
         if raw:
             fields["note"] = _raw_to_note(raw)

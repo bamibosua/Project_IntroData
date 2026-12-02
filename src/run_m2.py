@@ -15,11 +15,12 @@ Inputs : data/output/papers/<pub>/vN/...        (Milestone 1)
 Outputs: data/output/parsed_structure/<pub>/vN/{outline.json,merged.tex}
          data/output/cleaned_structure/<pub>/vN/cleaned_nodes.json
          data/output/reference_output/papers_with_ref|papers_without_ref/.../<pub>/{references.bib,cite_map.json}
-         data/output/reference_output/bibtex.jsonl
+         data/output/reference_output/{bibtex.jsonl,reference_statistics.json}
+         data/output/reference_output_reports/ (diagnostics used by --manual-only)
          data/output/dedup_fulltext/{elements,hierarchy,coverage}.jsonl, dedup_summary.json
          data/output/benchmark/m2_benchmark_*.json, data/output/m2_logs/<stage>_errors.jsonl
 
-Usage: python run_m2.py [--workers 2] [--limit N] [--paper-id ID] [--restart] [--no-heavy-first]
+Usage: python run_m2.py [--papers-dir PATH] [--reference-output PATH] [--workers 2] [--limit N] [--paper-id ID]
 """
 
 from __future__ import annotations
@@ -63,7 +64,7 @@ PROGRESS_EVERY = 50
 PROGRESS_INTERVAL_SEC = 15.0
 HEARTBEAT_INTERVAL_SEC = 30.0
 MAX_CONSOLE_ERRORS_PER_CODE = 5
-TABLES = ("elements", "hierarchy", "coverage", "bibtex")
+TABLES = ("elements", "hierarchy", "coverage", "bibtex", "reference_errors")
 
 
 def _version_number(path: Path) -> int:
@@ -126,12 +127,15 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
     from cleanup_normalize import cleanup_leaves
     from dedup_fulltext.engine import deduplicate_publication
     from reference_pipeline.main import process_dataset, publication_id
-    from reference_pipeline.exporting.reference_output_layout import iter_paper_output_dirs, paper_output_paths
+    from reference_pipeline.exporting.reference_output_layout import (
+        iter_paper_output_dirs, paper_output_paths, reference_reports_dir,
+    )
 
     started = time.perf_counter()
     stages: dict[str, float] = {}
     outcome = {"publication": pid, "status": "ok", "versions": 0, "parse": {}, "cleanup": {},
-               "references": {}, "result": None, "cite_map": {}, "bibtex": "", "error": None, "issues": []}
+               "references": {}, "reference_paper": None, "reference_errors": b"",
+               "result": None, "cite_map": {}, "bibtex": "", "error": None, "issues": []}
     stage = "PARSE"
     nodes_pair = (0, 0)
 
@@ -207,13 +211,14 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
         _emit("stage", stage, pid)
         t = time.perf_counter()
         cite_map: dict[str, str] = {}
+        folders: list[Path] = []
         if pub_parsed.is_dir():
             _quiet(process_dataset, parsed, ref_work, papers_dir=Path(papers))
-            try:
-                report = json.loads((ref_work / "reference_processing_summary.json").read_text(encoding="utf-8"))
-                paper = report.get("papers", {}).get(pid, {})
-            except (OSError, ValueError):
-                paper = {}
+            reports = reference_reports_dir(ref_work)
+            report = json.loads((reports / "reference_processing_summary.json").read_text(encoding="utf-8"))
+            paper = report["papers"][pid]
+            outcome["reference_paper"] = paper
+            outcome["reference_errors"] = (reports / "reference_field_errors.jsonl").read_bytes()
             for version, info in paper.get("versions", {}).items():
                 code = info.get("reference_issue")
                 try:
@@ -256,12 +261,6 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
                         cite_map = {k: v for k, v in (data.get(publication_id(pid)) or {}).items() if k != v}
                     except (OSError, ValueError):
                         pass
-            references_root = Path(directories["references"])
-            for old in paper_output_paths(references_root, pid):  # a paper may change group between runs
-                if old.exists():
-                    shutil.rmtree(old, ignore_errors=True)
-            for folder in folders:
-                _publish(folder, references_root / folder.relative_to(ref_work))
         outcome["cite_map"] = cite_map
         stages["dedup_ref"] = time.perf_counter() - t
 
@@ -289,7 +288,17 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
                     issue("DEDUP_FULLTEXT", None, "warning", code, f"{stats[field]} {text}")
         stages["dedup_fulltext"] = time.perf_counter() - t
 
-        # Publish per-publication artifacts only after every stage succeeded.
+        # Publish references and their companion artifacts only after all stages succeed.
+        if folders:
+            references_root = Path(directories["references"])
+            for old in paper_output_paths(references_root, pid):
+                if not old.is_relative_to(references_root) or old.resolve() != old:
+                    raise ValueError(f"Invalid reference output location: {old}")
+            for old in paper_output_paths(references_root, pid):
+                if old.is_dir():
+                    shutil.rmtree(old)
+            for folder in folders:
+                _publish(folder, references_root / folder.relative_to(ref_work))
         if pub_parsed.exists():
             _publish(pub_parsed, Path(directories["parsed"]) / pid)
         if (cleaned / pid).exists():
@@ -480,7 +489,7 @@ class _Spool:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tmp.open("wb") as out, (self.dir / f"{table}.bin").open("rb") as source:
             for key in keys:
-                offset, length = self.index[key]["offsets"][table]
+                offset, length = self.index[key]["offsets"].get(table, (0, 0))
                 if not length:
                     continue
                 source.seek(offset)
@@ -526,10 +535,10 @@ def _publication_weight(path: Path) -> int:
 # ----------------------------------------------------------------------------------------- main
 
 
-def _select(args) -> list[str]:
-    if not PAPERS.is_dir():
-        raise SystemExit(f"Input directory does not exist: {PAPERS}")
-    names = sorted(p.name for p in PAPERS.iterdir() if p.is_dir())
+def _select(args, papers: Path) -> list[str]:
+    if not papers.is_dir():
+        raise SystemExit(f"Input directory does not exist: {papers}")
+    names = sorted(p.name for p in papers.iterdir() if p.is_dir())
     if args.paper_id:
         names = [n for n in names if n == args.paper_id]
     return names[: args.limit] if args.limit else names
@@ -537,6 +546,8 @@ def _select(args) -> list[str]:
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Run Milestone 2 in parallel per publication.")
+    parser.add_argument("--papers-dir", type=Path, help="input folder with downloaded paper sources")
+    parser.add_argument("--reference-output", type=Path, default=REFERENCES, help="reference export directory")
     parser.add_argument("--workers", type=int, default=2, help="worker processes (default: 2, the Colab CPU)")
     parser.add_argument("--limit", type=int, help="only the first N publications (tables go to dedup_fulltext/limit_N)")
     parser.add_argument("--paper-id", help="only this publication directory name")
@@ -552,10 +563,19 @@ def parse_args(argv=None):
 def main(argv=None) -> int:
     args = parse_args(argv)
     from dedup_fulltext.runner import _Totals, _write_json_atomic
+    from reference_pipeline.exporting.reference_output_layout import (
+        PAPER_OUTPUT_GROUPS, move_legacy_reference_reports, reference_reports_dir,
+    )
+    from reference_pipeline.main import _write_reference_issue_array, _write_reference_statistics
+    from reference_pipeline.manual_retry import _summarize
 
-    names = _select(args)
+    papers = (args.papers_dir or (PAPERS if PAPERS.is_dir() else ROOT / "papers")).resolve()
+    references = args.reference_output.resolve()
+    names = _select(args, papers)
+    if papers.is_relative_to(references) or references.is_relative_to(papers):
+        raise SystemExit("--reference-output must be separate from the paper source directory")
     if not names:
-        logger.error("[M2] No publications found in %s.", PAPERS)
+        logger.error("[M2] No publications found in %s.", papers)
         return 1
     selected = set(names)
     out_dir = DEDUP
@@ -563,15 +583,25 @@ def main(argv=None) -> int:
         out_dir = DEDUP / f"limit_{args.limit}"
     elif args.paper_id:
         out_dir = DEDUP / f"paper_{args.paper_id}"
-    bibtex_out = out_dir / "bibtex.jsonl" if (args.limit or args.paper_id) else REFERENCES / "bibtex.jsonl"
+    full_run = not (args.limit or args.paper_id)
+    reference_export = references if full_run else out_dir
+    bibtex_out = reference_export / "bibtex.jsonl"
+    ref_statistics = reference_export / "reference_statistics.json"
+    reports = reference_reports_dir(reference_export)
+    if full_run:
+        move_legacy_reference_reports(references)
+    for group in PAPER_OUTPUT_GROUPS:
+        (references / group).mkdir(parents=True, exist_ok=True)
     directories = {k: str(v) for k, v in (("work", WORK), ("parsed", PARSED), ("cleaned", CLEANED),
-                                           ("references", REFERENCES))}
+                                           ("references", references))}
+    scope = [str(papers), str(references)]
     shutil.rmtree(WORK, ignore_errors=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
 
     spool = _Spool(out_dir / "_spool", args.restart)
-    todo = [n for n in names if n not in spool.index]
+    # Old checkpoints cannot supply the reference metadata used in the new statistics.
+    todo = [n for n in names if spool.index.get(n, {}).get("reference_scope") != scope]
     resumed = len(names) - len(todo)
     if not args.no_heavy_first and len(todo) > 1:
         logger.info("[M2] Measuring %d publications to schedule the heaviest first...", len(todo))
@@ -585,8 +615,9 @@ def main(argv=None) -> int:
         out_dir / "coverage.jsonl",
         bibtex_out,
         out_dir / "dedup_summary.json",
+        ref_statistics,
     ]
-    measurement = benchmark.Benchmark(ROOT, workers, [PARSED, CLEANED, REFERENCES, out_dir], final_table_paths)
+    measurement = benchmark.Benchmark(ROOT, workers, [PARSED, CLEANED, references, out_dir], final_table_paths)
     measurement.start()
     counts, failures = {"ok": 0, "empty": 0, "failed": 0}, []
     issue_counts = {name: {"warning": 0, "error": 0} for name in STAGE_NAMES}
@@ -613,9 +644,10 @@ def main(argv=None) -> int:
             failures.append({"publication": pid, "error": outcome["error"]})
             return  # not spooled: the next run tries it again
         result = outcome["result"]
-        chunks = {"bibtex": outcome["bibtex"].encode("utf-8")}
+        chunks = {"bibtex": outcome["bibtex"].encode("utf-8"), "reference_errors": outcome["reference_errors"]}
         meta = {"status": outcome["status"], "versions": outcome["versions"], "parse": outcome["parse"],
-                "cite_renames": len(outcome["cite_map"]), "references": outcome["references"], "stats": None}
+                "cite_renames": len(outcome["cite_map"]), "references": outcome["references"], "stats": None,
+                "reference_paper": outcome["reference_paper"], "reference_scope": scope}
         if result is not None:
             chunks["elements"] = _rows(result["elements"])
             chunks["hierarchy"] = _rows(result["hierarchy"])
@@ -634,7 +666,7 @@ def main(argv=None) -> int:
 
                 def fill():
                     while queue and len(running) < window:
-                        running.add(pool.submit(process_publication, queue.popleft(), str(PAPERS), directories,
+                        running.add(pool.submit(process_publication, queue.popleft(), str(papers), directories,
                                                 not args.keep_container_text))
 
                 fill()
@@ -647,11 +679,28 @@ def main(argv=None) -> int:
         watcher.join()
 
         # Final tables in sorted publication order (rows of one publication keep their order).
-        keys = sorted(k for k in spool.index if k in selected)
+        keys = sorted(k for k in spool.index if k in selected and spool.index[k].get("reference_scope") == scope)
         for table in ("elements", "hierarchy", "coverage"):
             spool.assemble(keys, table, out_dir / f"{table}.jsonl")
         bibtex_out.parent.mkdir(parents=True, exist_ok=True)
         spool.assemble(keys, "bibtex", bibtex_out)
+        # Keep the reference root compact while retaining reports for follow-up runs.
+        field_report = reports / "reference_field_errors.jsonl"
+        spool.assemble(keys, "reference_errors", field_report)
+        paper_reports = {
+            key: record for key in keys if (record := spool.index[key].get("reference_paper")) is not None
+        }
+        reference_summary, no_ref_ids = _summarize(paper_reports, field_report)
+        _write_json_atomic(reports / "reference_processing_summary.json", {
+            "summary": reference_summary, "papers": paper_reports,
+        })
+        (reports / "no_reference_paper_ids.json").write_text(
+            json.dumps(no_ref_ids, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+        )
+        with (reports / "reference_field_errors.json").open("w", encoding="utf-8", newline="\n") as stream:
+            _write_reference_issue_array(field_report, stream)
+        _write_reference_statistics(ref_statistics, reference_summary, root_dir=PARSED.resolve(),
+                                    papers_dir=papers, max_papers=args.limit)
 
         everyone, multi = _Totals(), _Totals()
         versions = ok_versions = empty_versions = 0
@@ -726,7 +775,8 @@ def main(argv=None) -> int:
             logger.info("  %-15s: %3d errors, %3d warnings (%d pubs)%s",
                         name, issue_counts[name]["error"], issue_counts[name]["warning"],
                         len(issue_publications[name]), extra)
-        logger.info("[M2] Saved: elements.jsonl, hierarchy.jsonl, coverage.jsonl, bibtex.jsonl, dedup_summary.json")
+        logger.info("[M2] Reference export: %s", reference_export)
+        logger.info("[M2] Full-text export: %s", out_dir)
     except KeyboardInterrupt:
         logger.info("[M2] Interrupted: run the same command again to resume.")
         code = 130
