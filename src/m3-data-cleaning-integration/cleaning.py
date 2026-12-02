@@ -73,6 +73,51 @@ def bibtext(value):
     return text(value.replace('{', '').replace('}', ''))
 
 
+TITLE_QUOTES = [('``', "''"), ('“', '”'), ('«', '»'), ('"', '"')]
+
+
+def clean_bib_title(value, *, url=None, year=None):
+    """Remove complete bibliography quote wrappers, never guess a missing title.
+
+    A URL/year suffix is removed only if it agrees with the entry's own fields.
+    Interior punctuation, question marks, abbreviations and unmatched quotes stay.
+    """
+    title = bibtext(value)
+    if not title: return None
+    for _ in range(4):
+        cleaned = None
+        for opening, closing in TITLE_QUOTES:
+            if not title.startswith(opening): continue
+            stop = title.find(closing, len(opening))
+            if stop < len(opening): continue
+            suffix = title[stop + len(closing):].strip()
+            remainder = suffix
+            if suffix.strip('.,; '):
+                if url and remainder.startswith(text(url)):
+                    remainder = remainder[len(text(url)):].strip(' ,;')
+                if year and re.fullmatch(re.escape(str(year)) + r'\.?', remainder):
+                    remainder = ''
+                if remainder.strip('.,; '): continue
+            core = title[len(opening):stop].strip()
+            # Commas before a closing bibliography quote separate the entry;
+            # periods can belong to abbreviations, so do not strip them blindly.
+            cleaned = core.rstrip(',').rstrip()
+            break
+        if cleaned is None or cleaned == title: break
+        title = cleaned
+    return title or None
+
+
+def bib_title_findings(title):
+    """Flag remaining ambiguous artifacts without truncating text."""
+    if not title: return []
+    findings = []
+    if '``' in title or "''" in title or title.count('“') != title.count('”'):
+        findings.append('bibtex_title_quote_requires_review')
+    if re.search(r'https?://', title): findings.append('bibtex_title_url_requires_review')
+    return findings
+
+
 def authors(value, bib=False):
     if value is None:
         return None
@@ -83,6 +128,10 @@ def authors(value, bib=False):
     out = []
     for author in value:
         name = bibtext(author) if bib else text(author)
+        if bib and name:
+            # A dangling bibliography opening quote after a comma is not a name.
+            name = re.sub(r',\s*``\s*$', '', name).strip()
+            if name.casefold().rstrip('.') in {'et al', 'others'}: continue
         if name and name not in out:
             out.append(name)
     return out or None
@@ -387,8 +436,19 @@ class Pipeline:
                     doi = re.sub(r'^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)', '', doi, flags=re.I).lower()
                     if not re.fullmatch(r'10\.\d{4,9}/\S+', doi):
                         self.issue('invalid_doi', aid, {'key': key, 'value': doi}); doi = None
+                title = clean_bib_title(entry.get('title'), url=entry.get('url'), year=entry.get('year'))
+                if title != bibtext(entry.get('title')):
+                    self.issue('bibtex_title_normalized', aid, {'key': key, 'before': entry.get('title'), 'after': title})
+                for finding in bib_title_findings(title): self.issue(finding, aid, {'key': key, 'title': title})
+                raw_author = entry.get('author', '')
+                if re.search(r',\s*``\s*$', raw_author):
+                    self.issue('bibtex_author_quote_noise_removed', aid, {'key': key, 'before': raw_author})
+                if re.search(r'\bet\s+al\.?|\bothers\b', raw_author, re.I):
+                    self.issue('bibtex_authors_incomplete', aid, key)
+                    if not re.search(r'\s+and\s+', raw_author):
+                        self.issue('bibtex_comma_author_list_requires_m2_review', aid, key)
                 row = {'arxiv_id': aid, 'citation_key': key, 'entry_type': entry['ENTRYTYPE'],
-                       'title': bibtext(entry.get('title')), 'authors': authors(entry.get('author'), bib=True),
+                       'title': title, 'authors': authors(entry.get('author'), bib=True),
                        'year': yr, 'doi': doi, 'journal': bibtext(entry.get('journal') or entry.get('booktitle')),
                        'url': text(entry.get('url'))}
                 for field in ('title', 'authors', 'year'):

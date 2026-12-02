@@ -64,3 +64,30 @@ vẫn là Parquet. Script từ chối ghi đè CSV đã tồn tại.
 Xuất TẤT CẢ dòng để xem bằng Excel (đọc từng đợt, không nạp cả bảng):
 python src/m3-data-cleaning-integration/preview_parquet.py src/m3-data-cleaning-integration/data/m3-cleaning/bibtex_clean.parquet --all --csv bibtex_all.csv
 Đổi tên input/output tương ứng nếu muốn xuất references_clean.parquet.
+
+CHUẨN HÓA TITLE BIBTEX
+- Bỏ cặp ngoặc kép bao trọn title: ``...'', “...”, «...» và dấu kép ASCII.
+  Bỏ dấu phẩy phân cách bibliography ngay trước ngoặc đóng. Giữ dấu câu
+  trong tên bài, dấu hỏi/chấm than và dấu chấm có thể thuộc chữ viết tắt.
+- Với title lẫn URL/năm sau ngoặc đóng, chỉ tách suffix khi khớp trường url
+  và year của chính entry. Không cắt title theo mọi dấu phẩy.
+- Bỏ dấu phẩy + backtick mở dư ở cuối author; không coi et al./others đứng
+  riêng là tên tác giả. Chuỗi nhiều tác giả ngăn bằng dấu phẩy và có et al.
+  được báo cần rà lại M2, không tự đoán/tách tên khi cú pháp không rõ.
+- Ngoặc không cân bằng hoặc title còn URL được ghi quality finding để rà
+  lại source M2; không tự thêm phần title có thể đã bị mất.
+- Dấu vết title thay đổi có trong issue_examples/quality_issue_counts của
+  cleaning_report.json. Đây là sửa metadata, không thay citation_key/arxiv_id.
+
+KIỂM TRA RIÊNG 2609.12855
+Đã chạy với config ở data/title_review_2609_12855/config.json:
+  python src/m3-data-cleaning-integration/cleaning.py --config src/m3-data-cleaning-integration/data/title_review_2609_12855/config.json
+Output đã tạo trong data/title_review_2609_12855/run/. Muốn chạy lại cần đổi
+output_dir trong config sang folder mới/rỗng.
+Lần thử xử lý 36 entry BibTeX thật: 29 title được chuẩn hóa, 7 author bỏ dấu
+quote dư; ravenscroft2025whilter vẫn cần xem source M2 vì title chưa đóng quote.
+References M1 của bài không có local nên bảng references của lần thử rỗng;
+export_fulltext=false. Đây là kiểm tra sửa BibTeX, không phải export M3 đầy đủ.
+paper_title_comparison.csv có before/after từng entry; review_report.json có
+thống kê. corpus_title_changes.csv và titles_need_review.csv là kết quả rà
+toàn bộ bibtex_clean.parquet hiện có; chỉ rà, không ghi đè dataset chính.
