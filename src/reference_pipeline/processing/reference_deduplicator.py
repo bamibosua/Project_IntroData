@@ -71,6 +71,7 @@ def _merge_records(
         "number",
         "pages",
         "publisher",
+        "institution",
         "organization",
         "month",
         "note",
@@ -287,7 +288,7 @@ def deduplicate_references(
     """
     Input: {"v1": [normalized refs], "v2": [...]}
     Output: unique references and citation-key mappings per version.
-    Matching is intentionally conservative: DOI, arXiv ID, or exact title.
+    Match by DOI, arXiv ID, exact title, or identical text for untitled citations.
 
     Tham số thêm (tùy chọn, không đổi kiểu trả về):
       pub_id       : id publication, vd "2511.11981"
@@ -297,6 +298,7 @@ def deduplicate_references(
     """
     unique: list[dict[str, Any]] = []
     key_mapping: dict[str, dict[str, str]] = {}
+    exact_raw_groups: dict[str, list[int]] = defaultdict(list)
     # [THÊM] Hai nhóm khác nhau có thể cùng canonical key nên theo dõi bằng chỉ số.
     key_targets: dict[str, dict[int, set[str]]] = {}
 
@@ -308,8 +310,20 @@ def deduplicate_references(
             candidate = None
             matched_on = None
 
+            raw = ref.get("raw_content") or ""
+            raw_signature = " ".join(raw.split()) if raw and not ref.get("normalized_title") else ""
+            # An identical source bibliography can omit the title in both versions.
+            raw_matches = exact_raw_groups.get(raw_signature, ()) if raw_signature else ()
             for index, existing in enumerate(unique):
                 matched_on = _match_field(existing, ref)
+                if matched_on is None and index in raw_matches and not existing.get("normalized_title"):
+                    same_doi = (not existing.get("normalized_doi") or not ref.get("normalized_doi")
+                                or existing["normalized_doi"] == ref["normalized_doi"])
+                    same_arxiv = (not existing.get("normalized_arxiv_id") or not ref.get("normalized_arxiv_id")
+                                  or existing["normalized_arxiv_id"] == ref["normalized_arxiv_id"])
+                    same_year = not existing.get("year") or not ref.get("year") or existing["year"] == ref["year"]
+                    if same_doi and same_arxiv and same_year:
+                        matched_on = "raw_content"
                 if matched_on:
                     candidate = existing
                     group_index = index
@@ -326,6 +340,8 @@ def deduplicate_references(
                 )
                 candidate["metadata_conflicts"] = []
                 unique.append(candidate)
+                if raw_signature:
+                    exact_raw_groups[raw_signature].append(group_index)
             else:
                 assert matched_on is not None
                 _merge_records(candidate, {

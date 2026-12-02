@@ -81,6 +81,68 @@ class CleaningTests(unittest.TestCase):
                 for sink in p.sinks.values(): sink.close()
             self.assertFalse((p.out / '_validation.sqlite').exists())
 
+    def test_bibtex_supports_current_m2_and_legacy_cite_map(self):
+        from collections import defaultdict
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ref_root = root / 'reference_output'
+            with_ref = ref_root / 'papers_with_ref' / '2609-12844'
+            without_ref = ref_root / 'papers_without_ref' / 'no_bib' / '2609-12845'
+            legacy_dir = ref_root / 'papers_with_ref' / '2609-12846'
+            for d in (with_ref, without_ref, legacy_dir):
+                d.mkdir(parents=True)
+
+            (with_ref / 'cite_map.json').write_text(
+                json.dumps({'2609.12844': {'old_k': 'new_k'}}), encoding='utf-8'
+            )
+            (with_ref / 'references.bib').write_text(
+                '@inproceedings{new_k,\n  title = {A Paper},\n  author = {Doe, Jane},\n  booktitle = {ICML},\n  year = {2024}\n}\n',
+                encoding='utf-8',
+            )
+            (without_ref / 'cite_map.json').write_text(json.dumps({}), encoding='utf-8')
+            (without_ref / 'references.bib').write_text('', encoding='utf-8')
+
+            (legacy_dir / 'cite_map.json').write_text(
+                json.dumps({'publication_key': '2609-12846', 'total_refs': 1, 'bib_file': 'references.bib', 'cite_map': {}}),
+                encoding='utf-8',
+            )
+            (legacy_dir / 'references.bib').write_text(
+                '@article{leg_k,\n  title = {Legacy Paper},\n  author = {Smith, John},\n  journal = {JMLR},\n  year = {2023}\n}\n',
+                encoding='utf-8',
+            )
+
+            p = c.Pipeline.__new__(c.Pipeline)
+            p.paths = {'bibtex_source': ref_root}
+            p.out = root / 'output'
+            p.out.mkdir()
+            p.opts = {'batch_rows': 10, 'shard_rows': 10, 'compression': 'zstd', 'issue_examples_per_code': 5}
+            p.owners = {'2609.12844': 'A', '2609.12845': 'A', '2609.12846': 'A'}
+            p.coverage = {
+                aid: {'arxiv_id': aid, 'bibtex_clean': 0, 'bibtex_status': 'missing'}
+                for aid in p.owners
+            }
+            p.sinks = {'bibtex': c.Sink(p.out, 'bibtex', p.opts)}
+            p.counts, p.issues, p.examples = Counter(), Counter(), defaultdict(list)
+            p.rejects = (p.out / 'quarantine.jsonl').open('w', encoding='utf-8')
+            try:
+                p.bibtex()
+            finally:
+                p.sinks['bibtex'].close()
+                p.rejects.close()
+
+            tbl = c.pq.read_table(p.out / 'bibtex_clean.parquet')
+            rows = sorted(tbl.to_pylist(), key=lambda r: r['arxiv_id'])
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]['arxiv_id'], '2609.12844')
+            self.assertEqual(rows[0]['citation_key'], 'new_k')
+            self.assertEqual(rows[0]['journal'], 'ICML')
+            self.assertEqual(rows[1]['arxiv_id'], '2609.12846')
+            self.assertEqual(rows[1]['citation_key'], 'leg_k')
+            self.assertEqual(p.coverage['2609.12844']['bibtex_status'], 'provisional')
+            self.assertEqual(p.coverage['2609.12845']['bibtex_status'], 'empty')
+            self.assertEqual(p.coverage['2609.12846']['bibtex_status'], 'provisional')
+            self.assertEqual(p.issues['citation_alias_requires_m2_review'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

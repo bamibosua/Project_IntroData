@@ -30,23 +30,20 @@ def _parse_group(s: str, open_idx: int) -> tuple[str, int] | None:
     opening = s[open_idx]
     closing = "}" if opening == "{" else ")"
     depth = 1
-    in_quote = False
     idx = open_idx + 1
     start = idx
+    # Quotes inside an explicitly braced field are literal text.
     while idx < len(s):
         ch = s[idx]
         if ch == "\\":
             idx += 2
             continue
-        if ch == '"':
-            in_quote = not in_quote
-        elif not in_quote:
-            if ch == opening:
-                depth += 1
-            elif ch == closing:
-                depth -= 1
-                if depth == 0:
-                    return s[start:idx], idx + 1
+        if ch == opening:
+            depth += 1
+        elif ch == closing:
+            depth -= 1
+            if depth == 0:
+                return s[start:idx], idx + 1
         idx += 1
     return None
 
@@ -68,13 +65,19 @@ def _read_value(text: str, pos: int) -> tuple[str, int]:
         elif text[pos] == '"':
             start = pos + 1
             pos += 1
+            braces = 0
             while pos < n:
-                if text[pos] == "\\":
+                ch = text[pos]
+                if ch == "\\":
                     pos += 2
-                elif text[pos] == '"':
+                    continue
+                if ch == '"' and not braces:
                     break
-                else:
-                    pos += 1
+                if ch == "{":
+                    braces += 1
+                elif ch == "}" and braces:
+                    braces -= 1
+                pos += 1
             segment = text[start:pos]
             pos = min(pos + 1, n)
         else:
@@ -149,26 +152,35 @@ def _find_closing_delimiter(
     closing: str,
     depth: int,
     in_quote: bool,
-) -> tuple[int | None, int, bool]:
-    """Scan `text` from `start_idx` for matching `closing` delimiter; return `(close_idx, depth, in_quote)`."""
+    braces: int,
+) -> tuple[int | None, int, bool, int]:
+    """Scan an entry body while keeping field delimiters separate from the entry delimiter."""
     idx = start_idx
-    n = len(text)
-    while idx < n:
+    while idx < len(text):
         ch = text[idx]
         if ch == "\\":
             idx += 2
             continue
-        if ch == '"':
+        if ch == '"' and not braces:
             in_quote = not in_quote
-        elif not in_quote:
-            if ch == opening:
+        elif ch == "{":
+            braces += 1
+        elif ch == "}" and braces:
+            braces -= 1
+        elif not in_quote and not braces:
+            if ch == "%":
+                end_of_comment = text.find("\n", idx)
+                if end_of_comment < 0:
+                    break
+                idx = end_of_comment
+            elif ch == opening:
                 depth += 1
             elif ch == closing:
                 depth -= 1
                 if depth == 0:
-                    return idx, 0, in_quote
+                    return idx, 0, in_quote, braces
         idx += 1
-    return None, depth, in_quote
+    return None, depth, in_quote, braces
 
 
 def iter_papers_bib_file(
@@ -183,6 +195,7 @@ def iter_papers_bib_file(
         stats.setdefault("entries_seen", 0)
         stats.setdefault("entries_kept", 0)
         stats.setdefault("entries_skipped_uncited", 0)
+        stats.setdefault("entries_malformed", 0)
 
     with path.open("r", encoding="utf-8-sig", errors="replace") as handle:
         pending_line: str | None = None
@@ -251,21 +264,27 @@ def iter_papers_bib_file(
                 continue
 
             chunks = [header_chunk]
-            close_in_chunk, depth, in_quote = _find_closing_delimiter(
-                header_chunk, open_offset + 1, opening, closing, depth=1, in_quote=False,
+            close_in_chunk, depth, in_quote, braces = _find_closing_delimiter(
+                header_chunk, open_offset + 1, opening, closing, depth=1, in_quote=False, braces=0,
             )
             entry_lines = header_lines
             while close_in_chunk is None and entry_lines < MAX_LINES_PER_ENTRY:
                 nxt = next_line()
                 if nxt is None:
                     break
+                # Recover at the next header if the previous entry never closed.
+                if ENTRY_START_RE.match(nxt):
+                    pending_line = nxt
+                    break
                 chunks.append(nxt)
                 entry_lines += 1
-                close_in_chunk, depth, in_quote = _find_closing_delimiter(
-                    nxt, 0, opening, closing, depth=depth, in_quote=in_quote,
+                close_in_chunk, depth, in_quote, braces = _find_closing_delimiter(
+                    nxt, 0, opening, closing, depth=depth, in_quote=in_quote, braces=braces,
                 )
 
             if close_in_chunk is None:
+                if stats is not None:
+                    stats["entries_malformed"] += 1
                 continue
 
             if len(chunks) == 1:

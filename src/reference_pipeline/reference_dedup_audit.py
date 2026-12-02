@@ -86,7 +86,7 @@ def test_fixtures() -> list[dict[str, Any]]:
                 'v2': [fixture('b', 'Introduction to Machine Learning', authors=['Bob Green'])],
             },
             'expected': 'unique=2 hoặc gắn cờ mơ hồ để review',
-            'check': lambda u, m, c, a: len(u) == 2 or bool(a),
+            'check': lambda u, m, c, a: len(u) == 2 or any(i['code'] == 'MERGED_METADATA_CONFLICT' for i in a),
             'explain': 'Trùng title không đủ chứng minh cùng công trình nếu tác giả khác biệt.',
         },
         {
@@ -117,7 +117,7 @@ def test_fixtures() -> list[dict[str, Any]]:
                        fixture('same', 'Second study', doi='10.1000/second')],
             },
             'expected': 'phải phát hiện xung đột citation key',
-            'check': lambda u, m, c, a: len(u) == 2 and bool(a),
+            'check': lambda u, m, c, a: len(u) == 2 and any(i['code'] == 'CITE_KEY_CONFLICT_IN_VERSION' for i in a),
             'explain': 'Mapping dict hiện có thể ghi đè silently; exporter tự đổi key _2.',
         },
         {
@@ -168,14 +168,17 @@ def run_synthetic(issues: list[dict]) -> list[dict]:
     for test in test_fixtures():
         entry = {'id': test['id'], 'name': test['name'], 'expected': test['expected']}
         try:
-            unique, mapping = deduplicate_references(test['versions'])
+            # Check conflict diagnostics as well as the flattened key mapping.
+            diagnostics: list[dict] = []
+            unique, mapping = deduplicate_references(test['versions'], audit_issues=diagnostics)
             flat, ambiguous = build_cite_map(mapping)
-            passed = bool(test['check'](unique, mapping, flat, ambiguous))
+            passed = bool(test['check'](unique, mapping, flat, diagnostics))
             entry.update({
                 'status': 'PASS' if passed else 'FAIL',
                 'unique_actual': len(unique),
                 'mapping_actual': mapping,
                 'ambiguous_actual': ambiguous,
+                'dedup_issues_actual': diagnostics,
                 'actual_records': [{
                     'canonical_key': u.get('canonical_key'),
                     'title': u.get('title'),

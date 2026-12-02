@@ -17,6 +17,11 @@ def verify(root):
     if 'elements' in report['table_rows'] and report['run_status'] != 'failed':
         source = Source(Path(report['resolved_inputs']['fulltext_source']))
         coverage_files = source.find('coverage.jsonl')
+        if len(coverage_files) > 1:
+            for preferred in ('coverage.jsonl', 'dedup_fulltext/coverage.jsonl'):
+                if preferred in coverage_files:
+                    coverage_files = [preferred]
+                    break
         if len(coverage_files) == 1:
             import csv
             with (root / 'publication_coverage.csv').open(encoding='utf-8-sig', newline='') as f:

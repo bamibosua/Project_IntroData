@@ -7,7 +7,7 @@ import re
 
 from .papers_bib_loader import _find_papers_files
 from .reference_diagnostics import merged_tex_path
-from .reference_extractor import remove_latex_comments
+from .reference_extractor import REF_HEADING_RE, THEBIBLIOGRAPHY_RE, remove_latex_comments
 
 EXCLUDED_CITE_COMMANDS = frozenset({
     "bibcite",
@@ -37,6 +37,12 @@ PARTIAL_MISSING_FILE_CODES = frozenset({
 _CITE_OR_BIBENTRY_RE = re.compile(
     r"\\(?P<cmd>bibentry|[A-Za-z]*[Cc]ite[A-Za-z]*)\*?",
 )
+# A common custom citation command forwards its sole argument to natbib.
+_CITE_WRAPPER = re.compile(
+    r"\\(?:newcommand|renewcommand|providecommand)\s*\{\\([A-Za-z]+)\}\s*\[1\]\s*"
+    r"\{\s*\\([A-Za-z]*[Cc]ite[A-Za-z]*)\s*\{#1\}\s*\}",
+)
+_REFERENCE_INCLUDE = re.compile(r"\\(input|include|bibliography)\s*\{([^{}]+)\}")
 _OPTIONAL_BRACKET_RE = re.compile(r"\s*\[[^\]]*\]")
 _OPTIONAL_PAREN_RE = re.compile(r"\s*\([^)]*\)")
 _BRACED_GROUP_RE = re.compile(r"\s*\{([^{}]*)\}")
@@ -58,8 +64,14 @@ def extract_citation_keys_from_text(text: str) -> tuple[set[str], bool]:
     has_nocite_all = False
     n = len(cleaned)
 
-    for m in _CITE_OR_BIBENTRY_RE.finditer(cleaned):
-        cmd_lower = m.group("cmd").lower()
+    aliases = {name: target.lower() for name, target in _CITE_WRAPPER.findall(cleaned)}
+    commands = _CITE_OR_BIBENTRY_RE
+    if aliases:
+        commands = re.compile(r"\\(?P<cmd>" + "|".join(map(re.escape, aliases)) +
+                              r"|bibentry|[A-Za-z]*[Cc]ite[A-Za-z]*)(?![A-Za-z])\*?")
+    for m in commands.finditer(cleaned):
+        cmd = m.group("cmd")
+        cmd_lower = aliases.get(cmd, cmd.lower())
         if cmd_lower in EXCLUDED_CITE_COMMANDS:
             continue
         pos = m.end()
@@ -89,8 +101,13 @@ def extract_citation_keys_from_text(text: str) -> tuple[set[str], bool]:
         for raw_group in groups:
             for item in raw_group.split(","):
                 key = item.strip()
-                if not key:
+                if not key or re.fullmatch(r"#[1-9]", key):
                     continue
+                # Pandoc's citeproc prepends ref- to the bibliography key in TeX.
+                if cmd_lower == "citeproc":
+                    key = key.removeprefix("ref-")
+                    if not key:
+                        continue
                 if cmd_lower == "nocite" and key == "*":
                     has_nocite_all = True
                 else:
@@ -127,6 +144,42 @@ def _outline_missing_source_files(version_dir: Path) -> bool:
         if isinstance(d, dict) and d.get("code")
     }
     return bool((reasons | diag_codes) & PARTIAL_MISSING_FILE_CODES)
+
+
+def find_included_reference_files(tex: Path, papers_dir: Path, paper: str, version: str) -> list[Path]:
+    """Resolve explicit bibliography includes within the version, without executing TeX."""
+    text = remove_latex_comments(tex.read_text(encoding="utf-8-sig", errors="replace"))
+    requests: set[Path] = set()
+    for command, arguments in _REFERENCE_INCLUDE.findall(text):
+        for raw in arguments.split(",") if command == "bibliography" else (arguments,):
+            target = Path(raw.strip())
+            if not target.name or target.anchor or ".." in target.parts:
+                continue
+            if not target.suffix:
+                target = target.with_suffix(".bib" if command == "bibliography" else ".tex")
+            if target.suffix.lower() in {".tex", ".bib", ".bbl"}:
+                requests.add(target)
+    sources: list[Path] = []
+    by_suffix = {
+        suffix: _find_papers_files(papers_dir, paper, version, suffix)
+        for suffix in {target.suffix.lower() for target in requests}
+    }
+    for target in sorted(requests):
+        parts = tuple(part.casefold() for part in target.parts)
+        candidates = [file for file in by_suffix[target.suffix.lower()]
+                      if tuple(part.casefold() for part in file.parts[-len(parts):]) == parts]
+        if len(candidates) != 1:
+            continue
+        candidate = candidates[0]
+        # A .bib can actually contain a rendered TeX bibliography. Probe its
+        # front matter so an ordinary large .bib is still read only by the BibTeX loader.
+        with candidate.open(encoding="utf-8-sig", errors="replace") as stream:
+            sample = stream.read(64 * 1024)
+        if (THEBIBLIOGRAPHY_RE.search(sample) or REF_HEADING_RE.search(sample)
+                or re.search(r"\\begin\s*\{(?:thebibliography|CSLReferences)\}|\\datalist(?:\[|\{)", sample)):
+            if candidate not in sources:
+                sources.append(candidate)
+    return sources
 
 
 def collect_version_citation_keys(

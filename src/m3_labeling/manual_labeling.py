@@ -255,11 +255,28 @@ def main(argv: list[str] | None = None) -> int:
         f"(matched={summary['n_matched']}, no_match={summary['n_no_match']}, "
         f"excluded={summary['n_excluded_missing_in_bibtex_clean']})."
     )
+    print("[MANUAL] Per-member check:")
+    for member, stats in summary["per_source_stats"].items():
+        print(
+            f"  - {member:<12}: {stats['n_publications']} pubs | "
+            f"kept={stats.get('kept', 0)} (matched={stats.get('matched', 0)}, no_match={stats.get('no_match', 0)}) | "
+            f"excluded_missing_in_bibtex={stats.get('excluded_missing_in_bibtex_clean', 0)}"
+        )
+    if summary["excluded_entries"]:
+        print(f"[MANUAL] Excluded entries missing in bibtex_clean ({len(summary['excluded_entries'])}):")
+        for item in summary["excluded_entries"][:30]:
+            print(
+                f"  - {item['source_file']}: {item['arxiv_id']} key={item['citation_key']!r} "
+                f"status={item['label_status']}"
+            )
+        if len(summary["excluded_entries"]) > 30:
+            print(f"  ... ({len(summary['excluded_entries']) - 30} more; see manual_excluded_keys.jsonl)")
     if summary["publications_below_20_clean_entries"]:
         print(
             "[MANUAL] Warning: publications below 20 clean entries after FK filtering: "
             + ", ".join(
-                f"{aid}({info['n_labeled']})"
+                f"{aid}(n={info['n_labeled']}, missing={info['missing_to_reach_20']}, "
+                f"sample_available={info['available_unlabeled_keys_sample']})"
                 for aid, info in summary["publications_below_20_clean_entries"].items()
             )
         )
