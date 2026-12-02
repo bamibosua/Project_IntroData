@@ -11,12 +11,12 @@ PHẦN NÀY LÀM GÌ?
 
 CÁCH CHẠY (từ thư mục gốc project)
 python -m pip install -r src/requirements.txt
-python src/m3-data-cleaning-integration/cleaning.py
-python src/m3-data-cleaning-integration/verify_outputs.py
+python src/m3_cleaning/cleaning.py
+python src/m3_cleaning/verify_outputs.py
 
 Chỉnh inputs và output_dir trong config.json. Đường dẫn tương đối tính từ
 thư mục chứa config. Input mặc định dùng các folder đã giải nén.
-Output hiện tại: src/m3-data-cleaning-integration/data/m3-cleaning/
+Output mặc định: data/milestone3/cleaned/
 Đổi output_dir sang thư mục mới/rỗng trước khi chạy lại; không ghi đè kết quả.
 
 BÀN GIAO CHO NGƯỜI 2
@@ -49,20 +49,20 @@ Không dùng ô ground truth trống của entry chưa duyệt làm nhãn no_mat
 CÁCH XEM FILE .PARQUET
 Parquet là bảng nhị phân, không mở trực tiếp như CSV/text. Dùng script preview:
 
-python src/m3-data-cleaning-integration/preview_parquet.py src/m3-data-cleaning-integration/data/m3-cleaning/bibtex_clean.parquet --rows 5
+python src/m3_cleaning/preview_parquet.py data/milestone3/cleaned/bibtex_clean.parquet --rows 5
 
 Lệnh hiển thị tổng số dòng, schema và 5 dòng đầu; không nạp toàn bộ bảng.
 Đổi tên file thành references_clean.parquet để xem candidates.
 
 Muốn xem bằng Excel, xuất một mẫu CSV (không xuất toàn bộ dataset):
 
-python src/m3-data-cleaning-integration/preview_parquet.py src/m3-data-cleaning-integration/data/m3-cleaning/bibtex_clean.parquet --rows 100 --csv bibtex_preview.csv
+python src/m3_cleaning/preview_parquet.py data/milestone3/cleaned/bibtex_clean.parquet --rows 100 --csv bibtex_preview.csv
 
 Mở bibtex_preview.csv bằng Excel. Đây chỉ là mẫu 100 dòng; file bàn giao chính
 vẫn là Parquet. Script từ chối ghi đè CSV đã tồn tại.
 
 Xuất TẤT CẢ dòng để xem bằng Excel (đọc từng đợt, không nạp cả bảng):
-python src/m3-data-cleaning-integration/preview_parquet.py src/m3-data-cleaning-integration/data/m3-cleaning/bibtex_clean.parquet --all --csv bibtex_all.csv
+python src/m3_cleaning/preview_parquet.py data/milestone3/cleaned/bibtex_clean.parquet --all --csv bibtex_all.csv
 Đổi tên input/output tương ứng nếu muốn xuất references_clean.parquet.
 
 CHUẨN HÓA TITLE BIBTEX
@@ -81,7 +81,7 @@ CHUẨN HÓA TITLE BIBTEX
 
 KIỂM TRA RIÊNG 2609.12855
 Đã chạy với config ở data/title_review_2609_12855/config.json:
-  python src/m3-data-cleaning-integration/cleaning.py --config src/m3-data-cleaning-integration/data/title_review_2609_12855/config.json
+  python src/m3_cleaning/cleaning.py --config src/m3_cleaning/data/title_review_2609_12855/config.json
 Output đã tạo trong data/title_review_2609_12855/run/. Muốn chạy lại cần đổi
 output_dir trong config sang folder mới/rỗng.
 Lần thử xử lý 36 entry BibTeX thật: 29 title được chuẩn hóa, 7 author bỏ dấu
