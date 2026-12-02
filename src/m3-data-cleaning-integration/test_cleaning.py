@@ -11,6 +11,37 @@ spec.loader.exec_module(c)
 
 
 class CleaningTests(unittest.TestCase):
+    def test_title_quote_wrappers_and_bibliography_comma(self):
+        expected = 'Spark-TTS: An efficient model'
+        for value in ("``Spark-TTS: An efficient model,''", '“Spark-TTS: An efficient model,”',
+                      '«Spark-TTS: An efficient model,»', '"Spark-TTS: An efficient model,".'):
+            self.assertEqual(c.clean_bib_title(value), expected)
+        self.assertIsNone(c.clean_bib_title(None))
+        self.assertIsNone(c.clean_bib_title("``''"))
+
+    def test_titles_keep_meaningful_punctuation_and_interior_quotes(self):
+        for value in ('Is it possible?', 'Why this matters!', 'A method for the U.S.',
+                      "A ``quoted'' word in a title", 'Incomplete ``quotation', 'O\'Reilly: A study'):
+            self.assertEqual(c.clean_bib_title(value), value)
+        self.assertEqual(c.clean_bib_title('“Is this possible?”'), 'Is this possible?')
+        self.assertEqual(c.clean_bib_title('“A study of the U.S.”'), 'A study of the U.S.')
+        separated = "``First,'' and ``Second,''"
+        self.assertEqual(c.clean_bib_title(separated), separated)
+
+    def test_title_suffix_only_removed_with_matching_metadata(self):
+        value = "``Tool: An inference toolbox,'' https://example.org/tool, 2023"
+        self.assertEqual(c.clean_bib_title(value, url='https://example.org/tool', year='2023'), 'Tool: An inference toolbox')
+        self.assertEqual(c.clean_bib_title(value, url='https://different.org', year='2023'), value)
+        self.assertEqual(c.clean_bib_title(value, url='https://example.org/tool', year='2024'), value)
+        self.assertTrue(c.bib_title_findings('Incomplete ``title'))
+
+    def test_author_quote_noise_and_standalone_etal_without_guessing_names(self):
+        self.assertEqual(c.authors('First Author and Second Author, ``', bib=True), ['First Author', 'Second Author'])
+        self.assertEqual(c.authors('First Author and others', bib=True), ['First Author'])
+        self.assertEqual(c.authors('First Author and et al.', bib=True), ['First Author'])
+        self.assertEqual(c.authors('Doe, Jane and Smith, John', bib=True), ['Doe, Jane', 'Smith, John'])
+        self.assertEqual(c.bibtext("``Journal name,''"), "``Journal name,''")
+
     def test_identifiers(self):
         self.assertEqual(c.arxiv_id('https://arxiv.org/abs/2608.9007v2'), '2608.09007')
         self.assertEqual(c.arxiv_id('2609-12844'), '2609.12844')
