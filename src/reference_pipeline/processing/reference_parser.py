@@ -295,8 +295,10 @@ _AAS_REFERENCE_RE = re.compile(
     r"(?:\s*\{?\\natexlab\s*\{[a-z]\}\}?)?\s*,\s*(?P<publication>.+)",
     re.IGNORECASE | re.DOTALL,
 )
-_AAS_INITIALS = re.compile(r"\s*(?:[A-Z][.\s-]*){1,8}")
-_AAS_ET_AL = re.compile(r"\s*et\s+al\.?")
+_AAS_AUTHOR = r"[^\s,][^,]*,\s*(?:[A-Z][.\s-]*){1,8}"
+_AAS_AUTHOR_LIST_RE = re.compile(
+    rf"{_AAS_AUTHOR}(?:,\s*{_AAS_AUTHOR})*(?:,\s*et\s+al\.?)?,?"
+)
 _AAS_JOURNAL_COMMAND = re.compile(r"\{?\s*\\([a-z]+)\s*(?:\{\s*\})?\s*\}?", re.I)
 _AAS_PAGES = r"[A-Za-z]?\d+(?:\s*[-\u2013\u2014]+\s*[A-Za-z]?\d+)?"
 _AAS_JOURNAL_PARTS = re.compile(
@@ -310,17 +312,6 @@ _AAS_CONFERENCE_RE = re.compile(
 )
 
 
-def _is_aas_author_list(text: str) -> bool:
-    # Tách theo dấu phẩy trước để regex không thử lại cả danh sách tác giả.
-    parts = text.split(",")
-    if _AAS_ET_AL.fullmatch(parts[-1]):
-        parts.pop()
-    return len(parts) >= 2 and len(parts) % 2 == 0 and all(
-        family.strip() and _AAS_INITIALS.fullmatch(initials)
-        for family, initials in zip(parts[::2], parts[1::2])
-    )
-
-
 def _parse_aas_journal_reference(raw: str, *, aas_bibliography: bool = False) -> dict[str, Any] | None:
     match = _AAS_REFERENCE_RE.fullmatch(re.sub(r"(?<!\\)%[^\n]*", "", raw).strip())
     if not match:
@@ -331,7 +322,7 @@ def _parse_aas_journal_reference(raw: str, *, aas_bibliography: bool = False) ->
     authors, remaining = _inverted_author_prefix(author_text)
     # Preserve the legacy match for initials printed without dots.
     if not repeated and (not authors or remaining):
-        if not _is_aas_author_list(author_text):
+        if not _AAS_AUTHOR_LIST_RE.fullmatch(author_text):
             return None
         authors = [author_text]
     fields: dict[str, Any] = {
@@ -1049,7 +1040,7 @@ _CONTAINER_PREFIX = re.compile(r"^in\s+(?:proc(?:eedings)?\.?\s+(?:of\s+)?)?", r
 _CONFERENCE_VENUE = re.compile(r"\b(?:conference|conf\.|workshop|symposium|symp\.)", re.I)
 _EDITOR_PREFIX = re.compile(r"(?P<editors>.+?),\s*editors?,\s*", re.I)
 _CONTAINER_ADDRESS = re.compile(
-    rf",\s*(?P<address>[^\d,]+(?:,\s*[^\d,]+)+?),\s*(?:{_BLOCK_MONTH}\s+)?{_BLOCK_YEAR}[.\s]*$",
+    rf",\s*(?P<address>[^\d,\s][^\d,]*(?:,\s*[^\d,\s][^\d,]*)+?),\s*(?:{_BLOCK_MONTH}\s+)?{_BLOCK_YEAR}[.\s]*$",
     re.I,
 )
 _IMPRINT_END = re.compile(rf"(?P<publisher>[^.,;]+),\s*{_BLOCK_YEAR}[.\s]*$")
@@ -1720,102 +1711,6 @@ def _prose_publication(raw: str) -> dict[str, Any]:
     return {}
 
 
-_COLON_DATE = re.compile(rf"\((?:{_BLOCK_MONTH}\s+(?:\d{{1,2}}\s+)?)?(?P<year>{_BLOCK_YEAR})\)$", re.I)
-_COLON_CONTAINER = re.compile(r"(?<=[.!?])\s+in:\s+", re.I)
-_COLON_EDITORS = re.compile(r"\s+\(eds?\.?\)\s+", re.I)
-_COLON_OPENREVIEW = re.compile(r"(?<=\.)\s+OpenReview\.net$", re.I)
-_COLON_PREPRINT = re.compile(
-    rf"(?<=[.!?])\s+(?P<journal>CoRR|arXiv(?:\s+preprint)?)\s+"
-    rf"(?:abs/|(?:arXiv\s*:\s*)?)(?P<arxiv_id>{ARXIV_ID_PATTERN})$", re.I,
-)
-_COLON_JOURNAL_CUE = re.compile(r"\b(?:journals?|transactions?|letters|review)\b", re.I)
-_COLON_JOURNAL_LOCATOR = re.compile(
-    rf"\s+(?P<volume>{_MANUAL_VOLUME})(?:\s*\((?P<number>{_BLOCK_ISSUE})\))?"
-    rf"\s*[, :]\s*(?P<pages>{_MANUAL_PAGES})$"
-)
-
-
-def _colon_conference(publication: str) -> dict[str, Any]:
-    fields: dict[str, Any] = {"entry_type": "inproceedings"}
-    # Editors appear immediately after "In:" in styles such as Springer LNCS.
-    if marker := _COLON_EDITORS.search(publication):
-        editors, remainder = _inverted_author_prefix(publication[:marker.start()])
-        if editors and not remainder:
-            fields["editor"] = " and ".join(editors)
-            publication = publication[marker.end():]
-    if locator := _PAGE_LABEL.search(publication):
-        fields["pages"] = locator[1]
-        imprint = publication[locator.end():].strip(" .,:;")
-        if _extract_publisher(imprint, "book"):
-            fields["publisher"] = imprint
-        publication = publication[:locator.start()]
-    if imprint := _COLON_OPENREVIEW.search(publication):
-        fields["publisher"] = "OpenReview.net"
-        publication = publication[:imprint.start()]
-    fields["booktitle"] = publication.rstrip(" .,:;")
-    return fields
-
-
-def _parse_colon_byline_reference(raw: str) -> dict[str, Any] | None:
-    # [THÊM] Chỉ dùng dấu hai chấm đầu tiên khi phần trước là danh sách họ và chữ cái đầu.
-    byline, separator, body = raw.partition(":")
-    if not separator or not body[:1].isspace():
-        return None
-    names = _strip_latex_markup(byline)
-    authors, remaining = _inverted_author_prefix(names)
-    fields: dict[str, Any] = {"authors": authors}
-    if not authors or remaining:
-        group = _read_group(byline.strip(), 0)
-        if not (group and group[1] == len(byline.strip()) and (
-            _AUTHOR_YEAR_INSTITUTION.search(names) or _BLOCK_INSTITUTIONAL_AUTHOR.search(names)
-            or re.match(r"^(?:International )?Organi[sz]ation (?:for|of)\b", names)
-        )):
-            return None
-        fields.update(authors=[names], author_text="{" + names + "}")
-
-    # Remove identifiers before checking the publication date. parse_reference keeps their raw values.
-    text = _strip_latex_markup(body)
-    text = re.sub(r"\b(?:doi|url)\s*:\s*(?=10\.|https?://)", "", text, flags=re.I)
-    text = DOI_RE.sub("", URL_RE.sub("", text)).rstrip(" .,:;")
-    date = _COLON_DATE.search(text)
-    if not date:
-        return None
-    fields["year"] = int(date["year"])
-    text = text[:date.start()].rstrip(" ,;")
-    if marker := _COLON_CONTAINER.search(text):
-        title = _author_year_title(text[:marker.start()])
-        publication = _colon_conference(text[marker.end():].strip())
-        if title and publication["booktitle"]:
-            return {**fields, **publication, "title": title}
-    if marker := _COLON_PREPRINT.search(text):
-        return {
-            **fields, "title": _author_year_title(text[:marker.start()]),
-            "entry_type": "article", "journal": marker["journal"], "arxiv_id": marker["arxiv_id"],
-        }
-
-    for boundary in _CLEAR_SENTENCE.finditer(text):
-        journal = text[boundary.end():].strip().rstrip(".")
-        locator = _COLON_JOURNAL_LOCATOR.search(journal)
-        pages = _PAGE_LABEL.search(journal) if not locator else None
-        details = {}
-        if locator or pages:
-            anchor = locator or pages
-            journal = journal[:anchor.start()].rstrip(" .,:;")
-            details = {key: value for key, value in locator.groupdict().items() if value} if locator else {"pages": pages[1]}
-        # Reject a complete additional sentence while allowing abbreviated journal names.
-        if (journal and (details or _COLON_JOURNAL_CUE.search(journal))
-                and not re.search(r"[!?]|\b[^\W\d_]{6,}\.\s", journal)):
-            return {
-                **fields, **details, "title": _author_year_title(text[:boundary.end()].strip()),
-                "entry_type": "article", "journal": journal,
-            }
-
-    title = _author_year_title(text.strip())
-    if title and not _CLEAR_SENTENCE.search(title):
-        return {**fields, "title": title}
-    return None
-
-
 def parse_manual_text(raw: str) -> dict[str, Any] | None:
     """Parse prose only when a bibliography supplies entry boundaries."""
     raw = raw.strip()
@@ -1960,7 +1855,6 @@ def parse_reference(
             ("quoted_reference", _parse_quoted_reference, raw),
             ("year_first_reference", _parse_year_first_reference, raw),
             ("title_first_list", _parse_title_first_list_reference, raw),
-            ("colon_byline", _parse_colon_byline_reference, raw),
             ("aas_journal", lambda value: _parse_aas_journal_reference(
                 value, aas_bibliography=bool(raw_reference.get("aas_bibliography")),
             ), raw),

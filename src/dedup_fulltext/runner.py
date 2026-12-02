@@ -26,11 +26,13 @@ from .engine import ALL_KINDS, LEAF_KINDS, deduplicate_publication
 from .loader import CiteMapStore, open_publications
 
 PROJECT_ROOT = Path(os.environ.get("DEDUP_PROJECT_ROOT") or Path(__file__).resolve().parents[2])
-DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "output" / "dedup_fulltext"
+DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "milestone2" / "dedup_fulltext"
 DEFAULT_BATCH_SIZE = 500
 SHARD_DIRNAME = "_shards"
 TABLES = ("elements", "hierarchy", "coverage")
 _INPUT_CANDIDATES = (
+    PROJECT_ROOT / "data" / "milestone2" / "cleaned_structure",
+    PROJECT_ROOT / "data" / "milestone2" / "cleaned_structure.zip",
     PROJECT_ROOT / "data" / "output" / "cleaned_structure",
     PROJECT_ROOT / "data" / "input" / "cleaned_structure",
     PROJECT_ROOT / "data" / "output" / "cleaned_structure.zip",

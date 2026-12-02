@@ -6,9 +6,9 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 if __package__:
-    from .feature_engineering.candidate_generation import publication_coverage, require
+    from .feature_engineering.candidate_generation import publication_coverage, require_columns
 else:
-    from feature_engineering.candidate_generation import publication_coverage, require
+    from feature_engineering.candidate_generation import publication_coverage, require_columns
 
 
 def is_missing(value):
@@ -40,7 +40,7 @@ def main():
 
     for path, table, keys, metadata in tables:
         # [THÊM] Báo rõ file và cột khóa còn thiếu khi chạy qua main.py.
-        require(table, keys, path.name)
+        require_columns(table, keys, path.name)
         schema = pq.read_schema(path)
         key_types = {key: str(schema.field(key).type) for key in keys}
         print(f"\n{path.name}: {len(table):,} rows")

@@ -19,7 +19,7 @@ import time
 import pandas as pd
 
 from .common import (TOP_K, attach_partition, available_models, design_matrix, feature_columns, fit_on_partition,
-                     load_splits, load_feature_data, mrr_report, no_candidate_labels, sorted_for_groups, labeled, MODEL_NAMES)
+                     load_splits, load_table, mrr_report, sorted_for_groups, labeled, MODEL_NAMES)
 
 METRIC = f"MRR@{TOP_K}"
 
@@ -37,29 +37,22 @@ PARAM_GRIDS["lgbm_ranker"] = PARAM_GRIDS["lgbm"]
 PARAM_GRIDS["xgb_ranker"] = PARAM_GRIDS["xgb"]
 
 
-def score_valid(df: pd.DataFrame, features: list[str], model: str, params: dict | None, seed: int,
-                empty_entries=None) -> dict:
+def score_valid(df: pd.DataFrame, features: list[str], model: str, params: dict | None, seed: int) -> dict:
     started = time.perf_counter()
     scorer = fit_on_partition(df, model, params, features, "train", seed)
     fit_seconds = time.perf_counter() - started
     valid = sorted_for_groups(labeled(df[df["partition"] == "valid"]))
-    scores = scorer.score(design_matrix(valid, features)) if not valid.empty else []
-    report = mrr_report(valid, scores, empty_entries=empty_entries)
-    if not report["entries"]:
-        raise ValueError("No labeled entries in validation")
+    report = mrr_report(valid, scorer.score(design_matrix(valid, features)))
     report["fit_seconds"] = round(fit_seconds, 2)
     return report
 
 
-def compare(features_path, splits_path, out_dir="models", seed: int = 42, exclude: list[str] | None = None,
-            feature_set: str | None = None) -> pd.DataFrame:
-    splits = load_splits(splits_path)
-    df = attach_partition(load_feature_data(features_path, ("train", "valid"), feature_set=feature_set), splits)
-    empty_entries = no_candidate_labels(features_path, "valid", splits)
+def compare(features_path, splits_path, out_dir="models", seed: int = 42, exclude: list[str] | None = None) -> pd.DataFrame:
+    df = attach_partition(load_table(features_path), load_splits(splits_path))
     features = feature_columns(df, exclude or [])
     rows = []
     for model in available_models():
-        report = score_valid(df, features, model, None, seed, empty_entries)
+        report = score_valid(df, features, model, None, seed)
         rows.append({"model": model, **report})
         print(f"[COMPARE] {model:12s} {METRIC} (valid) = {report[METRIC]:.4f}  ({report['fit_seconds']}s)")
     table = pd.DataFrame(rows).sort_values(METRIC, ascending=False)
@@ -71,12 +64,10 @@ def compare(features_path, splits_path, out_dir="models", seed: int = 42, exclud
 
 
 def tune(features_path, splits_path, model: str, trials: int = 30, out_dir="models", seed: int = 42,
-         exclude: list[str] | None = None, feature_set: str | None = None) -> dict:
+         exclude: list[str] | None = None) -> dict:
     if model not in PARAM_GRIDS:
         raise ValueError(f"No parameter grid for '{model}'")
-    splits = load_splits(splits_path)
-    df = attach_partition(load_feature_data(features_path, ("train", "valid"), feature_set=feature_set), splits)
-    empty_entries = no_candidate_labels(features_path, "valid", splits)
+    df = attach_partition(load_table(features_path), load_splits(splits_path))
     features = feature_columns(df, exclude or [])
     grid = PARAM_GRIDS[model]
     rng = random.Random(seed)
@@ -88,7 +79,7 @@ def tune(features_path, splits_path, model: str, trials: int = 30, out_dir="mode
         if key in seen:
             continue
         seen.add(key)
-        report = score_valid(df, features, model, params, seed, empty_entries)
+        report = score_valid(df, features, model, params, seed)
         history.append({"trial": trial, "params": params, METRIC: report[METRIC]})
         marker = ""
         if report[METRIC] > best[METRIC]:
@@ -111,7 +102,6 @@ def main(argv=None) -> int:
         p.add_argument("--splits", required=True)
         p.add_argument("--out-dir", default="models")
         p.add_argument("--seed", type=int, default=42)
-        p.add_argument("--feature-set", choices=[f"E{i}" for i in range(1, 7)], help="Feature experiment (default E6 for V2)")
         p.add_argument("--exclude-features", default="", help="comma-separated feature columns to leave out")
         if name == "tune":
             p.add_argument("--model", required=True, choices=MODEL_NAMES)
@@ -119,9 +109,9 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     exclude = [c for c in args.exclude_features.split(",") if c]
     if args.command == "compare":
-        compare(args.features, args.splits, args.out_dir, args.seed, exclude, args.feature_set)
+        compare(args.features, args.splits, args.out_dir, args.seed, exclude)
     else:
-        tune(args.features, args.splits, args.model, args.trials, args.out_dir, args.seed, exclude, args.feature_set)
+        tune(args.features, args.splits, args.model, args.trials, args.out_dir, args.seed, exclude)
     return 0
 
 

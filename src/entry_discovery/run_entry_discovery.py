@@ -6,9 +6,9 @@ From the repository root: python src/entry_discovery/run_entry_discovery.py
 From another directory, use the absolute path to this script.
 
 Stages:
-  1. prepare_group.py -> data/input/{group_ids.txt, id_ownership.csv, group_summary.json}
-  2. smart_discovery.py -> data/output/discovery/
-  3. prepare_papers_handoff.py -> data/input/papers_index.json and data/output/papers/
+  1. prepare_group.py -> data/input/milestone1/{group_ids.txt, id_ownership.csv, group_summary.json}
+  2. smart_discovery.py -> data/milestone1/discovery/
+  3. prepare_papers_handoff.py -> data/input/milestone1/papers_index.json and data/milestone1/papers/
 
 Safeguards: resume existing metadata checkpoints; only start the handoff when
 all input IDs have metadata and complete revision dates; do not overwrite changed
@@ -42,9 +42,9 @@ else:
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
-INPUT = ROOT / "data" / "input"
-DISCOVERY = ROOT / "data" / "output" / "discovery"
-OUTPUT_PAPERS = ROOT / "data" / "output" / "papers"
+INPUT = ROOT / "data" / "input" / "milestone1"
+DISCOVERY = ROOT / "data" / "milestone1" / "discovery"
+OUTPUT_PAPERS = ROOT / "data" / "milestone1" / "papers"
 INDEX = INPUT / "papers_index.json"
 
 

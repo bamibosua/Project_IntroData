@@ -11,14 +11,14 @@ publication (PARSE -> CLEANUP -> DEDUP_REF -> DEDUP_FULLTEXT), so all CPU cores 
 * The spool is also the checkpoint: running the same command again skips publications that are already in it
   (`--restart` discards it).
 
-Inputs : data/output/papers/<pub>/vN/...        (Milestone 1)
-Outputs: data/output/parsed_structure/<pub>/vN/{outline.json,merged.tex}
-         data/output/cleaned_structure/<pub>/vN/cleaned_nodes.json
-         data/output/reference_output/papers_with_ref|papers_without_ref/.../<pub>/{references.bib,cite_map.json}
-         data/output/reference_output/{bibtex.jsonl,reference_statistics.json}
-         data/output/reference_output_reports/ (diagnostics used by --manual-only)
-         data/output/dedup_fulltext/{elements,hierarchy,coverage}.jsonl, dedup_summary.json
-         data/output/benchmark/m2_benchmark_*.json, data/output/m2_logs/<stage>_errors.jsonl
+Inputs : data/milestone1/papers/<pub>/vN/...        (Milestone 1)
+Outputs: data/milestone2/parsed_structure/<pub>/vN/{outline.json,merged.tex}
+         data/milestone2/cleaned_structure/<pub>/vN/cleaned_nodes.json
+         data/milestone2/reference_output/papers_with_ref|papers_without_ref/.../<pub>/{references.bib,cite_map.json}
+         data/milestone2/reference_output/{bibtex.jsonl,reference_statistics.json}
+         data/milestone2/meta/reference_reports/ (diagnostics used by --manual-only)
+         data/milestone2/dedup_fulltext/{elements,hierarchy,coverage}.jsonl, dedup_summary.json
+         data/milestone2/meta/benchmarks/m2_benchmark_*.json, data/milestone2/meta/logs/<stage>_errors.jsonl
 
 Usage: python run_m2.py [--papers-dir PATH] [--reference-output PATH] [--workers 2] [--limit N] [--paper-id ID]
 """
@@ -28,7 +28,6 @@ from __future__ import annotations
 import argparse
 from collections import Counter, deque
 import contextlib
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import io
 import json
 import logging
@@ -51,19 +50,22 @@ import m2_benchmark as benchmark  # noqa: E402
 logger = logging.getLogger("run_m2")
 STAGE_NAMES = ("PARSE", "CLEANUP", "DEDUP_REF", "DEDUP_FULLTEXT")
 
-DATA = ROOT / "data" / "output"
-PAPERS = DATA / "papers"
-PARSED = DATA / "parsed_structure"
-CLEANED = DATA / "cleaned_structure"
-REFERENCES = DATA / "reference_output"
-DEDUP = DATA / "dedup_fulltext"
+DATA_M1 = ROOT / "data" / "milestone1"
+DATA_M2 = ROOT / "data" / "milestone2"
+PAPERS = DATA_M1 / "papers"
+PARSED = DATA_M2 / "parsed_structure"
+CLEANED = DATA_M2 / "cleaned_structure"
+REFERENCES = DATA_M2 / "reference_output"
+DEDUP = DATA_M2 / "dedup_fulltext"
 SPOOL = DEDUP / "_spool"
-WORK = DATA / "_m2_work"
-LOGS = DATA / "m2_logs"  # <stage>_errors.jsonl, one file per stage
+WORK = DATA_M2 / "meta" / "work"
+LOGS = DATA_M2 / "meta" / "logs"  # <stage>_errors.jsonl, one file per stage
 PROGRESS_EVERY = 50
 PROGRESS_INTERVAL_SEC = 15.0
 HEARTBEAT_INTERVAL_SEC = 30.0
 MAX_CONSOLE_ERRORS_PER_CODE = 5
+DEFAULT_PUB_TIMEOUT_SEC = 180.0
+SPOOL_FLUSH_EVERY = 20
 TABLES = ("elements", "hierarchy", "coverage", "bibtex", "reference_errors")
 
 
@@ -80,11 +82,50 @@ def _publish(source: Path, destination: Path) -> None:
 
 
 _EVENTS = None  # multiprocessing queue shared with the parent, set in each worker
+_WORKER_CTX: dict | None = None
+
+
+def _get_worker_ctx() -> dict:
+    """Import stage modules and compute parser code signature once per worker process."""
+    global _WORKER_CTX
+    if _WORKER_CTX is None:
+        from parsing.runner import _code_signature, parse_publication_fast
+        from cleanup_normalize import cleanup_leaves
+        from dedup_fulltext.engine import deduplicate_publication
+        from reference_pipeline.main import process_single_paper
+        from reference_pipeline.exporting.reference_output_layout import paper_output_paths
+
+        _WORKER_CTX = {
+            "parse_publication_fast": parse_publication_fast,
+            "code_signature": _code_signature(),
+            "cleanup_leaves": cleanup_leaves,
+            "deduplicate_publication": deduplicate_publication,
+            "process_single_paper": process_single_paper,
+            "paper_output_paths": paper_output_paths,
+        }
+    return _WORKER_CTX
 
 
 def _init_worker(events) -> None:
     global _EVENTS
     _EVENTS = events
+    _get_worker_ctx()
+
+
+def _worker_loop(task_q, result_q, events, papers: str, directories: dict, compact: bool) -> None:
+    """Persistent worker process: signals readiness after init, then handles publications until None."""
+    try:
+        _init_worker(events)
+    except Exception as exc:
+        result_q.put(("init_error", f"{type(exc).__name__}: {exc}"))
+        return
+    result_q.put(("ready", None))
+    while True:
+        pid = task_q.get()
+        if pid is None:
+            return
+        outcome = process_publication(pid, papers, directories, compact)
+        result_q.put(("outcome", outcome))
 
 
 def _emit(*event) -> None:
@@ -122,14 +163,14 @@ def _format_dedup_issue(item: dict) -> str:
 
 
 def process_publication(pid: str, papers: str, directories: dict, compact: bool = True) -> dict:
-    """Worker: all four stages for one publication. Returns small picklable results."""
-    from parsing.runner import default_meta_dir, run as parse_run
-    from cleanup_normalize import cleanup_leaves
-    from dedup_fulltext.engine import deduplicate_publication
-    from reference_pipeline.main import process_dataset, publication_id
-    from reference_pipeline.exporting.reference_output_layout import (
-        iter_paper_output_dirs, paper_output_paths, reference_reports_dir,
-    )
+    """Worker: all four stages for one publication via in-memory handoff. Returns small picklable results."""
+    ctx = _get_worker_ctx()
+    parse_publication_fast = ctx["parse_publication_fast"]
+    code_signature = ctx["code_signature"]
+    cleanup_leaves = ctx["cleanup_leaves"]
+    deduplicate_publication = ctx["deduplicate_publication"]
+    process_single_paper = ctx["process_single_paper"]
+    paper_output_paths = ctx["paper_output_paths"]
 
     started = time.perf_counter()
     stages: dict[str, float] = {}
@@ -163,47 +204,47 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
         stage = "PARSE"
         _emit("stage", stage, pid)
         t = time.perf_counter()
-        _quiet(parse_run, Path(papers), parsed, paper_id=pid, force=True)
+        parse_res = _quiet(parse_publication_fast, Path(papers), parsed, pid, code_signature=code_signature)
         stages["parse"] = time.perf_counter() - t
-        try:
-            summary_path = default_meta_dir(parsed) / "summary.json"
-            if not summary_path.is_file():
-                summary_path = parsed / "summary.json"
-            summary = json.loads(summary_path.read_text(encoding="utf-8"))
-            outcome["parse"] = summary.get("status_counts", {})
-            outcome["versions"] = summary.get("versions_seen", 0)
-        except (OSError, ValueError):
-            pass
+        outcome["parse"] = parse_res.get("status_counts", {})
+        outcome["versions"] = parse_res.get("versions_seen", 0)
         pub_parsed = parsed / pid
-        version_dirs = sorted((p for p in pub_parsed.glob("v*") if p.is_dir()), key=_version_number)
-        for version_dir in version_dirs:
-            try:
-                record = json.loads((version_dir / "outline.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                issue("PARSE", _version_number(version_dir), "error", "OUTLINE_UNREADABLE",
-                      f"outline.json unreadable: {exc}")
-                continue
+        parsed_versions = parse_res.get("versions", [])
+        for ver_info in parsed_versions:
+            record = ver_info["outline"]
             if record.get("status") in ("partial", "failed"):
                 codes = sorted({d.get("code", "?") for d in record.get("diagnostics", [])
                                 if d.get("affects_completeness")}) or ["no completeness diagnostics"]
-                issue("PARSE", _version_number(version_dir),
+                issue("PARSE", ver_info["version"],
                       "error" if record["status"] == "failed" else "warning",
                       f"PARSE_{record['status'].upper()}",
                       record["status"] + " (" + ", ".join(codes) + ")")
 
-        # 2. Cleanup / normalization into leaf nodes.
+        # 2. Cleanup / normalization into leaf nodes (in-memory handoff from PARSE).
         stage = "CLEANUP"
         _emit("stage", stage, pid)
         t = time.perf_counter()
-        pairs = cleanup_leaves.discover(parsed, allow_empty=True)
-        if pairs:
-            result = _quiet(cleanup_leaves.run_pairs, pairs, cleaned)
-            outcome["cleanup"] = {"successful_or_empty": result.get("successful_or_empty_versions", 0),
-                                  "failed": result.get("failed_versions", 0)}
-            for record in result.get("failed_records", []):
-                if record.get("input_status") == "failed":
-                    continue  # already reported by the PARSE stage
-                issue("CLEANUP", record.get("version"), "error", "CLEANUP_FAILED", str(record.get("reason")))
+        docs = []
+        cleanup_ok = cleanup_failed = 0
+        for ver_info in parsed_versions:
+            ver_num = ver_info["version"]
+            outline = ver_info["outline"]
+            if outline.get("status") == "failed":
+                cleanup_failed += 1
+                continue  # already reported by the PARSE stage
+            try:
+                cleaned_doc = _quiet(cleanup_leaves.transform, ver_info["merged_text"], outline)
+                out_file = cleaned / pid / f"v{ver_num}" / "cleaned_nodes.json"
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_bytes(json.dumps(cleaned_doc, ensure_ascii=False, indent=2).encode("utf-8"))
+                cleaned_doc["version"] = ver_num
+                docs.append(cleaned_doc)
+                cleanup_ok += 1
+            except (ValueError, TypeError, KeyError, FileNotFoundError, OSError) as exc:
+                cleanup_failed += 1
+                issue("CLEANUP", ver_num, "error", "CLEANUP_FAILED", str(exc))
+        if parsed_versions:
+            outcome["cleanup"] = {"successful_or_empty": cleanup_ok, "failed": cleanup_failed}
         stages["cleanup"] = time.perf_counter() - t
 
         # 3. Reference extraction + cross-version reference deduplication (reference_pipeline).
@@ -213,12 +254,10 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
         cite_map: dict[str, str] = {}
         folders: list[Path] = []
         if pub_parsed.is_dir():
-            _quiet(process_dataset, parsed, ref_work, papers_dir=Path(papers))
-            reports = reference_reports_dir(ref_work)
-            report = json.loads((reports / "reference_processing_summary.json").read_text(encoding="utf-8"))
-            paper = report["papers"][pid]
+            ref_res = _quiet(process_single_paper, pub_parsed, ref_work, papers_dir=Path(papers))
+            paper = ref_res["paper_report"]
             outcome["reference_paper"] = paper
-            outcome["reference_errors"] = (reports / "reference_field_errors.jsonl").read_bytes()
+            outcome["reference_errors"] = ref_res["reference_errors"]
             for version, info in paper.get("versions", {}).items():
                 code = info.get("reference_issue")
                 try:
@@ -250,30 +289,16 @@ def process_publication(pid: str, papers: str, directories: dict, compact: bool 
                 "bib_entries_seen": paper.get("bib_entries_seen", 0),
                 "bib_entries_skipped_uncited": paper.get("bib_entries_skipped_uncited", 0),
             }
-            jsonl = ref_work / "bibtex.jsonl"
-            if jsonl.is_file():
-                outcome["bibtex"] = jsonl.read_text(encoding="utf-8")
-            folders = list(iter_paper_output_dirs(ref_work))
-            for folder in folders:
-                if folder.name == pid:
-                    try:
-                        data = json.loads((folder / "cite_map.json").read_text(encoding="utf-8"))
-                        cite_map = {k: v for k, v in (data.get(publication_id(pid)) or {}).items() if k != v}
-                    except (OSError, ValueError):
-                        pass
+            outcome["bibtex"] = ref_res["bibtex"]
+            cite_map = ref_res["cite_map"]
+            folders = [ref_res["paper_output"]]
         outcome["cite_map"] = cite_map
         stages["dedup_ref"] = time.perf_counter() - t
 
-        # 4. Full-text deduplication across the versions of this publication.
+        # 4. Full-text deduplication across the versions of this publication (in-memory handoff).
         stage = "DEDUP_FULLTEXT"
         _emit("stage", stage, pid)
         t = time.perf_counter()
-        docs = []
-        for node_file in sorted((cleaned / pid).glob("v*/cleaned_nodes.json"),
-                                key=lambda p: _version_number(p.parent)):
-            doc = json.loads(node_file.read_text(encoding="utf-8"))
-            doc["version"] = _version_number(node_file.parent)
-            docs.append(doc)
         if docs:
             outcome["result"] = deduplicate_publication(
                 pid, docs, cite_key_map=cite_map or None, compact_containers=compact)
@@ -384,7 +409,8 @@ def _watch(
         kind = event[0]
         if kind == "issue":
             item = event[1]
-            stage_name = item["stage"]
+            stage_name = item["stage"] or active.get(item["publication"], ("PARSE", 0))[0]
+            item["stage"] = stage_name
             level = item["level"]
             code = str(item.get("code") or "ISSUE")
             issue_counts[stage_name][level] += 1
@@ -467,6 +493,12 @@ class _Spool:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.files = {t: (directory / f"{t}.bin").open("ab") for t in TABLES}
         self.index_file = index_path.open("a", encoding="utf-8")
+        self._pending_flushes = 0
+
+    def flush(self) -> None:
+        for handle in (*self.files.values(), self.index_file):
+            handle.flush()
+        self._pending_flushes = 0
 
     def add(self, key: str, chunks: dict[str, bytes], meta: dict) -> None:
         offsets = {}
@@ -475,16 +507,17 @@ class _Spool:
             offsets[table] = [self.size[table], len(data)]
             if data:
                 self.files[table].write(data)
-                self.files[table].flush()
                 self.size[table] += len(data)
         record = {"key": key, "offsets": offsets, **meta}
         self.index[key] = record
         self.index_file.write(json.dumps(record, ensure_ascii=False) + "\n")
-        self.index_file.flush()
+        self._pending_flushes += 1
+        if self._pending_flushes >= SPOOL_FLUSH_EVERY:
+            self.flush()
 
     def assemble(self, keys: list[str], table: str, destination: Path) -> None:
         """Copy the rows of `keys` (already sorted) into `destination`, atomically."""
-        self.files[table].flush()
+        self.flush()
         tmp = destination.with_name(destination.name + ".tmp")
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tmp.open("wb") as out, (self.dir / f"{table}.bin").open("rb") as source:
@@ -557,7 +590,159 @@ def parse_args(argv=None):
                         help="store full text in paragraphs/lists/items as well")
     parser.add_argument("--keep-spool", action="store_true",
                         help="keep _spool directory after assembling final tables")
+    parser.add_argument("--pub-timeout", type=float, default=DEFAULT_PUB_TIMEOUT_SEC,
+                        help=f"per-publication timeout in seconds (default: {int(DEFAULT_PUB_TIMEOUT_SEC)}; 0 disables)")
     return parser.parse_args(argv)
+
+
+def _run_worker_pool(
+    todo: list[str],
+    workers: int,
+    papers: str,
+    directories: dict,
+    compact: bool,
+    events,
+    pub_timeout: float,
+    record_fn,
+) -> None:
+    """Run `todo` across `workers` processes, killing and respawning any worker that exceeds `pub_timeout`."""
+    pending = deque(todo)
+    work_root = Path(directories["work"])
+
+    def kill_slot(slot: dict) -> None:
+        proc = slot["proc"]
+        worker_pid = proc.pid
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(3)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(2)
+        if slot["pid"] and worker_pid:
+            shutil.rmtree(work_root / f"{slot['pid']}_{worker_pid}", ignore_errors=True)
+        for q_obj in (slot["task_q"], slot["result_q"]):
+            try:
+                q_obj.close()
+                q_obj.cancel_join_thread()
+            except Exception:
+                pass
+
+    def spawn_slot(startup_timeout: float = 30.0) -> dict:
+        task_q = multiprocessing.Queue()
+        result_q = multiprocessing.Queue()
+        proc = multiprocessing.Process(
+            target=_worker_loop,
+            args=(task_q, result_q, events, papers, directories, compact),
+            daemon=True,
+        )
+        slot = {"proc": proc, "task_q": task_q, "result_q": result_q, "pid": None, "started": 0.0}
+        proc.start()
+        deadline = time.perf_counter() + startup_timeout
+        while True:
+            try:
+                tag, payload = result_q.get(timeout=0.05)
+                if tag == "ready":
+                    return slot
+                if tag == "init_error":
+                    kill_slot(slot)
+                    raise RuntimeError(f"Worker failed to initialize: {payload}")
+            except queue.Empty:
+                if not proc.is_alive():
+                    exitcode = proc.exitcode
+                    kill_slot(slot)
+                    raise RuntimeError(f"Worker exited during startup (exitcode={exitcode})")
+                if time.perf_counter() >= deadline:
+                    kill_slot(slot)
+                    raise RuntimeError(f"Worker timed out during startup ({startup_timeout:.0f}s)")
+
+    slots: list[dict] = []
+    max_consecutive_crashes = max(4, workers * 2)
+    consecutive_crashes = 0
+    try:
+        for _ in range(workers):
+            slots.append(spawn_slot())
+        while pending or any(s["pid"] is not None for s in slots):
+            progressed = False
+            for idx, slot in enumerate(slots):
+                if slot["pid"] is None and pending:
+                    pid = pending.popleft()
+                    slot["pid"] = pid
+                    slot["started"] = time.perf_counter()
+                    slot["task_q"].put(pid)
+                    progressed = True
+
+                if slot["pid"] is None:
+                    continue
+
+                try:
+                    msg_item = slot["result_q"].get_nowait()
+                except queue.Empty:
+                    msg_item = None
+
+                if msg_item is not None:
+                    tag, payload = msg_item
+                    if tag == "outcome":
+                        slot["pid"] = None
+                        consecutive_crashes = 0
+                        record_fn(payload)
+                        progressed = True
+                        continue
+
+                now = time.perf_counter()
+                elapsed = now - slot["started"]
+                timed_out = pub_timeout > 0 and elapsed >= pub_timeout
+                crashed = not slot["proc"].is_alive()
+                if timed_out or crashed:
+                    pid = slot["pid"]
+                    code = "STAGE_TIMEOUT" if timed_out else "WORKER_CRASHED"
+                    msg = (
+                        f"Publication timed out after {elapsed:.1f}s (limit={pub_timeout:.0f}s)"
+                        if timed_out else
+                        f"Worker exited unexpectedly (exitcode={slot['proc'].exitcode})"
+                    )
+                    kill_slot(slot)
+                    events.put(("issue", {
+                        "stage": None,
+                        "publication": pid,
+                        "version": None,
+                        "level": "error",
+                        "code": code,
+                        "message": msg,
+                    }))
+                    events.put(("pub_done", pid, {
+                        "status": "failed", "refs_raw": 0, "refs_unique": 0,
+                        "bib_skipped": 0, "nodes_before": 0, "nodes_after": 0,
+                    }))
+                    record_fn({
+                        "publication": pid, "status": "failed", "versions": 0,
+                        "parse": {}, "cleanup": {}, "references": {},
+                        "reference_paper": None, "reference_errors": b"",
+                        "result": None, "cite_map": {}, "bibtex": "",
+                        "error": f"{code}: {msg}", "issues": [],
+                        "stages": {}, "elapsed": elapsed,
+                    })
+                    if timed_out:
+                        consecutive_crashes = 0
+                    else:
+                        consecutive_crashes += 1
+                        if consecutive_crashes >= max_consecutive_crashes:
+                            raise RuntimeError(
+                                f"Aborting pool after {consecutive_crashes} consecutive worker crashes (last: {msg})"
+                            )
+                    slots[idx] = spawn_slot()
+                    progressed = True
+
+            if not progressed:
+                time.sleep(0.02)
+    finally:
+        for slot in slots:
+            if slot["pid"] is None and slot["proc"].is_alive():
+                try:
+                    slot["task_q"].put(None)
+                except Exception:
+                    pass
+                slot["proc"].join(3)
+            kill_slot(slot)
 
 
 def main(argv=None) -> int:
@@ -568,6 +753,18 @@ def main(argv=None) -> int:
     )
     from reference_pipeline.main import _write_reference_issue_array, _write_reference_statistics
     from reference_pipeline.manual_retry import _summarize
+
+    # Fail fast before spawning workers (also catches stale sys.modules after git pull under %run).
+    try:
+        _get_worker_ctx()
+    except ImportError as exc:
+        logger.error(
+            "[M2] Failed to import pipeline stages (%s). "
+            "If you used '%%run run_m2.py' in Colab/Jupyter after git pull, "
+            "restart the runtime or run '!python run_m2.py' instead.",
+            exc,
+        )
+        return 1
 
     papers = (args.papers_dir or (PAPERS if PAPERS.is_dir() else ROOT / "papers")).resolve()
     references = args.reference_output.resolve()
@@ -605,7 +802,7 @@ def main(argv=None) -> int:
     resumed = len(names) - len(todo)
     if not args.no_heavy_first and len(todo) > 1:
         logger.info("[M2] Measuring %d publications to schedule the heaviest first...", len(todo))
-        weight = {n: _publication_weight(PAPERS / n) for n in todo}
+        weight = {n: _publication_weight(papers / n) for n in todo}
         todo.sort(key=lambda n: (-weight[n], n))
     workers = max(1, min(args.workers, len(todo) or 1))
 
@@ -660,21 +857,10 @@ def main(argv=None) -> int:
 
     try:
         if todo:
-            with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker, initargs=(events,)) as pool:
-                queue, running = deque(todo), set()
-                window = workers * 2  # a small backlog keeps memory flat and the heaviest jobs first
-
-                def fill():
-                    while queue and len(running) < window:
-                        running.add(pool.submit(process_publication, queue.popleft(), str(papers), directories,
-                                                not args.keep_container_text))
-
-                fill()
-                while running:
-                    finished, running = wait(running, return_when=FIRST_COMPLETED)
-                    for future in finished:
-                        record(future.result())
-                    fill()
+            _run_worker_pool(
+                todo, workers, str(papers), directories,
+                not args.keep_container_text, events, max(0.0, float(args.pub_timeout)), record,
+            )
         events.put(None)  # every worker has exited: flush the remaining progress lines
         watcher.join()
 
@@ -777,6 +963,9 @@ def main(argv=None) -> int:
                         len(issue_publications[name]), extra)
         logger.info("[M2] Reference export: %s", reference_export)
         logger.info("[M2] Full-text export: %s", out_dir)
+    except RuntimeError as exc:
+        logger.error("[M2] Aborted: %s", exc)
+        code = 1
     except KeyboardInterrupt:
         logger.info("[M2] Interrupted: run the same command again to resume.")
         code = 130

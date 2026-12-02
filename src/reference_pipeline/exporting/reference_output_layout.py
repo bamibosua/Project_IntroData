@@ -25,6 +25,8 @@ REFERENCE_AUXILIARY_REPORTS = (
 
 
 def reference_reports_dir(output: Path) -> Path:
+    if output.name == "reference_output":
+        return output.parent / "meta" / "reference_reports"
     return output.with_name(f"{output.name}_reports")
 
 

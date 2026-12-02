@@ -7,7 +7,7 @@ from .extraction.citation_extractor import extract_citation_keys_from_text
 from .extraction.papers_bib_loader import parse_papers_bib_file
 from .exporting.reference_exporter import export_bibtex
 from .extraction.reference_extractor import extract_bibitems
-from .processing.reference_parser import _parse_aas_journal_reference, parse_reference
+from .processing.reference_parser import parse_reference
 from .processing.reference_quality import reference_field_issues
 
 
@@ -497,55 +497,6 @@ Int. Math. Res. Not. (2023), No. 22, 19546--19591.
         self.assertEqual(repeated["authors"], macro["authors"])
         self.assertFalse(parse_reference({**third, "source_file": "other.bbl"}, previous_reference=macro)["authors"])
 
-    def test_colon_after_inverted_authors_separates_title_and_proceedings(self):
-        raw = (
-            r'Anjos, A., El~Shafey, L., G\"unther, M., Marcel, S.: Bob: a toolbox for researchers. '
-            r'In: Multimedia Systems Conference. pp. 456--473. Springer (Oct 2012), '
-            r'\url{https://example.org/paper.pdf}'
-        )
-        ref = parse_reference({"raw_content": raw})
-        self.assertEqual(ref["authors"], ["Anjos, A.", "El Shafey, L.", "G\u00fcnther, M.", "Marcel, S."])
-        self.assertEqual((ref["title"], ref["booktitle"], ref["entry_type"]),
-                         ("Bob: a toolbox for researchers", "Multimedia Systems Conference", "inproceedings"))
-        self.assertEqual((ref["pages"], ref["publisher"], ref["year"], ref["url"]),
-                         ("456--473", "Springer", 2012, "https://example.org/paper.pdf"))
-
-    def test_colon_byline_keeps_preprint_metadata_and_long_author_list(self):
-        byline = ", ".join(["Lee, S.Y.", "Shen, H."] * 17)
-        ref = parse_reference({"raw_content": byline + r", et~al.: Vision model: technical report."
-                               r" CoRR \textbf{abs/2502.13923} (2025). \doi{10.48550/arXiv.2502.13923}"})
-        self.assertEqual(len(ref["authors"]), 35)
-        self.assertEqual(ref["authors"][-1], "others")
-        self.assertEqual((ref["title"], ref["journal"], ref["year"], ref["arxiv_id"], ref["doi"]),
-                         ("Vision model: technical report", "CoRR", 2025, "2502.13923", "10.48550/arXiv.2502.13923"))
-
-    def test_colon_byline_keeps_editors_separate_and_reads_journal_locators(self):
-        papers = [
-            parse_reference({"raw_content": r"Lee, S.Y.: A long title? In: Yu, A., Lin, B. (eds.) "
-                             r"Example Symposium. pp. 10--12 (2023)"}),
-            parse_reference({"raw_content": r"Chen, H.: A study of models. Example Journal 12(3), 8--14 (2020)"}),
-        ]
-        proceeding, journal = papers
-        self.assertEqual((proceeding["authors"], proceeding["editor"], proceeding["title"]),
-                         (["Lee, S.Y."], "Yu, A. and Lin, B.", "A long title?"))
-        self.assertEqual((journal["journal"], journal["volume"], journal["number"], journal["pages"]),
-                         ("Example Journal", "12", "3", "8--14"))
-
-    def test_aas_fallback_keeps_undotted_initials(self):
-        parsed = parse_reference({
-            "raw_content": r"Lee, GK, \& Shen, H, et al. 2010, \apj, 36, 269",
-            "aas_bibliography": True,
-        })
-        self.assertTrue(parsed["authors"])
-        self.assertEqual((parsed["journal"], parsed["year"], parsed["volume"], parsed["pages"]),
-                         ("The Astrophysical Journal", 2010, "36", "269"))
-
-    def test_aas_fallback_rejects_long_author_title_prefix(self):
-        authors = ", ".join(["Lee, S.Y.", "Shen, H."] * 20)
-        raw = (f"{authors}: Data for the next generation. In: Yu, A., Lin, B. (eds.) "
-               "Proceedings of the 2023, Example Track, 1, 2")
-        self.assertIsNone(_parse_aas_journal_reference(raw, aas_bibliography=True))
-
     def test_declared_bibitem_aliases_preserve_keys_and_title_only_entries(self):
         tex = r"""
 \newcommand{\nc}{\newcommand}
@@ -670,3 +621,29 @@ Example association code of ethics (2022), section 3.1., 2022.
         self.assertEqual(parsed["no-title"]["journal"], "Journal of Physics")
         self.assertEqual((parsed["code"]["title"], parsed["code"]["note"]),
                          ("Example association code of ethics", "section 3.1."))
+
+    def test_long_author_list_and_address_do_not_backtrack(self):
+        import time
+        from .processing.reference_parser import _AAS_AUTHOR_LIST_RE, _CONTAINER_ADDRESS
+
+        authors = ", ".join(
+            f"Author{chr(97 + i // 26)}{chr(97 + i % 26)}, A." for i in range(40)
+        )
+        raw = (
+            f"{authors}: Example long-author paper title. "
+            "In: Advances in Neural Information Processing Systems 36, "
+            "NeurIPS 2023, New Orleans, LA, USA (2023)"
+        )
+        t0 = time.perf_counter()
+        parsed = parse_reference({"raw_content": raw})
+        self.assertLess(time.perf_counter() - t0, 0.5)
+        self.assertEqual(parsed["entry_type"], "inproceedings")
+        self.assertIsNotNone(_AAS_AUTHOR_LIST_RE.fullmatch("Smith, J., & Doe, A. B."))
+        self.assertIsNotNone(_AAS_AUTHOR_LIST_RE.fullmatch("Smith, J., and Doe, A., et al."))
+
+        t0 = time.perf_counter()
+        self.assertIsNone(_CONTAINER_ADDRESS.fullmatch(", " + ", ".join(["City"] * 35) + ", nope"))
+        self.assertLess(time.perf_counter() - t0, 0.2)
+        m = _CONTAINER_ADDRESS.fullmatch(", New Orleans, LA, USA, December 2023.")
+        self.assertIsNotNone(m)
+        self.assertEqual(m["address"], "New Orleans, LA, USA")

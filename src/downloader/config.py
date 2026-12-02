@@ -13,7 +13,7 @@ ALLOWED_EXTENSIONS = {".tex", ".bib"}
 # bibliography available to the later reference-extraction step).
 CONDITIONAL_EXTENSIONS = {".bbl"}
 USER_AGENT = "HCMUS-IDS-M1-Downloader/3.0 (Academic Research) contact: huynhvy180706@gmail.com"  # honest, fixed identity (no rotation)
-DEFAULT_DELAY = 0.6  # global seconds between request starts (configurable via --delay; use --delay 3 for strict 3s etiquette)
+DEFAULT_DELAY = 0.6  # seconds between request starts, global (course rule: >= 3 s + descriptive User-Agent)
 MAX_ADAPTIVE_DELAY = 1.8  # back-off ceiling for small delays; the effective ceiling is max(this, 2 x delay)
 MAX_VERSION_ATTEMPTS = 3  # a version that failed this many times (across runs) is no longer retried
 PERMANENT_ERROR_TYPES = {"corrupt_gzip", "corrupt_tar", "corrupt_zip", "unsupported_zip", "gzip_too_large"}
@@ -25,9 +25,9 @@ DEFAULT_CONNECTIONS = 8  # in-flight downloads; throughput is bounded by the glo
 AUDIT_MAX_CONSECUTIVE_FAILURES = 10  # circuit breaker: stop the audit if this many recoveries fail in a row
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_INDEX_JSON = PROJECT_ROOT / "data" / "input" / "papers_index.json"
-DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "output"
-DOWNLOAD_META_DIR_NAME = "papers_download_meta"
+DEFAULT_INDEX_JSON = PROJECT_ROOT / "data" / "input" / "milestone1" / "papers_index.json"
+DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "milestone1"
+DOWNLOAD_META_DIR_NAME = Path("meta") / "download"
 
 CHECKPOINT_EVERY = 20  # papers between two writes of download_status.json
 MAX_FETCH_ATTEMPTS = 7

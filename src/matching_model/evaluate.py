@@ -16,26 +16,24 @@ import joblib
 import pandas as pd
 
 from .common import (CAND_COLUMN, ENTRY_KEYS, TOP_K, attach_partition, design_matrix, labeled, load_splits,
-                     load_feature_data, mrr_report, no_candidate_labels, rank_candidates, reciprocal_ranks, sorted_for_groups)
+                     load_table, mrr_report, rank_candidates, reciprocal_ranks, sorted_for_groups)
 
 
 def evaluate(features_path, splits_path, model_file, partition: str = "test", out_dir="results") -> dict:
     bundle = joblib.load(model_file)
-    splits = load_splits(splits_path)
-    df = attach_partition(load_feature_data(features_path, (partition,), required_features=bundle["features"]), splits)
-    empty_entries = no_candidate_labels(features_path, partition, splits)
+    df = attach_partition(load_table(features_path), load_splits(splits_path))
     part = sorted_for_groups(labeled(df[df["partition"] == partition]))
-    scores = bundle["scorer"].score(design_matrix(part, bundle["features"])) if not part.empty else []
-    report = mrr_report(part, scores, empty_entries=empty_entries)
-    if not report["entries"]:
-        raise ValueError(f"No labeled entries in partition '{partition}'")
+    if part.empty:
+        raise ValueError(f"No labeled rows in partition '{partition}'")
+    scores = bundle["scorer"].score(design_matrix(part, bundle["features"]))
+    report = mrr_report(part, scores)
+    report.update(model=bundle["model"], partition=partition, publications=int(part[ENTRY_KEYS[0]].nunique()))
 
     # Error analysis: every entry whose true reference is not ranked first.
-    rr = reciprocal_ranks(part, scores, empty_entries=empty_entries)
-    report.update(model=bundle["model"], partition=partition, publications=int(rr[ENTRY_KEYS[0]].nunique()))
+    rr = reciprocal_ranks(part, scores)
     top = rank_candidates(part, scores)
     truth = part[part["label"] == 1][ENTRY_KEYS + [CAND_COLUMN]].rename(columns={CAND_COLUMN: "true_ref"})
-    errors = rr[rr["rank"].ne(1)].merge(top, on=ENTRY_KEYS, how="left").merge(truth, on=ENTRY_KEYS, how="left")
+    errors = rr[rr["rank"].ne(1)].merge(top, on=ENTRY_KEYS).merge(truth, on=ENTRY_KEYS, how="left")
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

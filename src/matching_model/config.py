@@ -10,10 +10,5 @@ TOP_K = 5
 # Never used as model features (includes member 2 bookkeeping columns to guard against leakage).
 META_COLUMNS = {
     *ENTRY_KEYS, CAND_COLUMN, LABEL_COLUMN, SOURCE_COLUMN, "label_source", "label_status",
-    "match_rule", "match_score", "partition", "groundtruth_arxiv_id",
-    # Keep the extracted ID and preprint year in the table for inspection.
-    "bib_cited_arxiv_id", "bib_doi_arxiv_year",
-    # Older Parquet exports can still contain features retired from training.
-    "first_author_full_name_match",
-    "doi_match", "doi_conflict", "doi_available", "ref_doi_available",
+    "match_rule", "partition", "groundtruth_arxiv_id",
 }

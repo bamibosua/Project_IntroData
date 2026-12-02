@@ -31,8 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_DIR, help="Output root directory")
     p.add_argument("--workers", type=_positive_int, default=8, help="Extraction/disk worker threads (default: 8)")
     p.add_argument("--delay", type=_positive_float, default=DEFAULT_DELAY,
-                   help=f"Min seconds between HTTP request starts, global across all threads (default: {DEFAULT_DELAY:g} "
-                        "with adaptive backoff & 403 circuit breaker; pass --delay 3 for strict 3s etiquette)")
+                   help=f"Min seconds between HTTP requests, global across all threads (default: {DEFAULT_DELAY:g}; "
+                        "the brief says 3, lowered with the instructor's permission)")
     p.add_argument("--connections", type=_positive_int, default=DEFAULT_CONNECTIONS,
                    help=f"Downloads in flight at once (default: {DEFAULT_CONNECTIONS}); the request rate is "
                         "capped by --delay, so more connections only hide network latency")
