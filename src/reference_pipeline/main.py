@@ -829,15 +829,16 @@ def _process_paper_dirs(
 
 if __name__ == "__main__":
     # [SỬA] Đọc parsed_structure và papers từ thư mục gốc của repo.
-    default_root = PROJECT_DIR / "parsed_structure"
+    default_root = PROJECT_DIR / "data" / "milestone2" / "parsed_structure"
     # Support both the direct layout and the older nested archive layout.
     nested_root = default_root / "parsed_structure"
     if nested_root.is_dir():
         default_root = nested_root
-    default_papers = PROJECT_DIR / "papers"
+    default_papers = PROJECT_DIR / "data" / "milestone1" / "papers"
+    default_output = PROJECT_DIR / "data" / "milestone2" / "reference_output"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=default_root)
-    parser.add_argument("--output", default="reference_output")
+    parser.add_argument("--output", type=Path, default=default_output)
     # [SỬA] All .bib and .bbl files are located in papers/.
     parser.add_argument("--papers-dir", type=Path, default=default_papers if default_papers.is_dir() else None,
                         help="Folder containing original .bib and .bbl files")

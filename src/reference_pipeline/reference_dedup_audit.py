@@ -1100,13 +1100,16 @@ def audit_exported_references(
 
 
 def main():
+    project_root = Path(__file__).resolve().parents[2]
+    default_ref_output = project_root / 'data' / 'milestone2' / 'reference_output'
+    default_report_dir = project_root / 'data' / 'milestone2' / 'meta' / 'reference_dedup_audit'
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--root', type=Path, default=None,
                     help='Run the detailed source audit against parsed_structure')
     ap.add_argument('--papers-dir', type=Path, default=None)
     ap.add_argument('--output', type=Path, default=None,
-                    help='Exported reference directory (default: reference_output in export-only mode)')
-    ap.add_argument('--report-dir', type=Path, default=Path('dedup_audit_reports'))
+                    help=f'Exported reference directory (default: {default_ref_output} in export-only mode)')
+    ap.add_argument('--report-dir', type=Path, default=default_report_dir)
     ap.add_argument('--max-papers', type=int, default=None)
     ap.add_argument('--only-paper', type=str, default=None)
     ap.add_argument('--print-limit', type=int, default=50,
@@ -1121,7 +1124,7 @@ def main():
     # [SỬA] Chế độ mặc định chỉ nhận reference_output và ghi một JSON các bài 0 ref.
     if args.root is None:
         try:
-            audit_exported_references(args.output or Path('reference_output'), args.report_dir,
+            audit_exported_references(args.output or default_ref_output, args.report_dir,
                                       max_papers=args.max_papers, only_paper=args.only_paper)
         except (ImportError, OSError, ValueError) as exc:
             ap.error(str(exc))

@@ -580,7 +580,7 @@ def main(argv=None):
     p.add_argument("--revision-batch-size", type=int, default=20)
     p.add_argument("--max-batches", type=int, help="Test just first N metadata batches")
     p.add_argument(
-        "--output", type=Path, default=Path("data/group/discovery_integrated")
+        "--output", type=Path, default=Path(__file__).resolve().parents[2] / "data" / "milestone1" / "discovery"
     )
     p.add_argument("--delay", type=float, default=8.0)
     args = p.parse_args(argv)

@@ -130,10 +130,9 @@ def load_record(path: str) -> dict | None:
 # Metadata paths
 # ---------------------------------------------------------------------------
 def default_meta_dir(out_path: str) -> str:
-    """Return the adjacent metadata directory, such as papers_references_meta."""
+    """Return the adjacent metadata directory, such as meta/references."""
     parent = os.path.dirname(os.path.abspath(out_path))
-    name = os.path.basename(os.path.abspath(out_path))
-    return os.path.join(parent, f"{name}_references_meta")
+    return os.path.join(parent, "meta", "references")
 
 
 def record_path(out_dir: str, arxiv_id: str) -> str:

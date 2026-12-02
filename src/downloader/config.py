@@ -25,9 +25,9 @@ DEFAULT_CONNECTIONS = 8  # in-flight downloads; throughput is bounded by the glo
 AUDIT_MAX_CONSECUTIVE_FAILURES = 10  # circuit breaker: stop the audit if this many recoveries fail in a row
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_INDEX_JSON = PROJECT_ROOT / "data" / "input" / "papers_index.json"
-DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "output"
-DOWNLOAD_META_DIR_NAME = "papers_download_meta"
+DEFAULT_INDEX_JSON = PROJECT_ROOT / "data" / "input" / "milestone1" / "papers_index.json"
+DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "milestone1"
+DOWNLOAD_META_DIR_NAME = Path("meta") / "download"
 
 CHECKPOINT_EVERY = 20  # papers between two writes of download_status.json
 MAX_FETCH_ATTEMPTS = 7
