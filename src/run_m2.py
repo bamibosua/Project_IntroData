@@ -112,14 +112,19 @@ def _init_worker(events) -> None:
 
 
 def _worker_loop(task_q, result_q, events, papers: str, directories: dict, compact: bool) -> None:
-    """Persistent worker process: handles one publication at a time until sentinel None."""
-    _init_worker(events)
+    """Persistent worker process: signals readiness after init, then handles publications until None."""
+    try:
+        _init_worker(events)
+    except Exception as exc:
+        result_q.put(("init_error", f"{type(exc).__name__}: {exc}"))
+        return
+    result_q.put(("ready", None))
     while True:
         pid = task_q.get()
         if pid is None:
             return
         outcome = process_publication(pid, papers, directories, compact)
-        result_q.put(outcome)
+        result_q.put(("outcome", outcome))
 
 
 def _emit(*event) -> None:
@@ -603,17 +608,6 @@ def _run_worker_pool(
     pending = deque(todo)
     work_root = Path(directories["work"])
 
-    def spawn_slot() -> dict:
-        task_q = multiprocessing.Queue()
-        result_q = multiprocessing.Queue()
-        proc = multiprocessing.Process(
-            target=_worker_loop,
-            args=(task_q, result_q, events, papers, directories, compact),
-            daemon=True,
-        )
-        proc.start()
-        return {"proc": proc, "task_q": task_q, "result_q": result_q, "pid": None, "started": 0.0}
-
     def kill_slot(slot: dict) -> None:
         proc = slot["proc"]
         worker_pid = proc.pid
@@ -632,8 +626,40 @@ def _run_worker_pool(
             except Exception:
                 pass
 
-    slots = [spawn_slot() for _ in range(workers)]
+    def spawn_slot(startup_timeout: float = 30.0) -> dict:
+        task_q = multiprocessing.Queue()
+        result_q = multiprocessing.Queue()
+        proc = multiprocessing.Process(
+            target=_worker_loop,
+            args=(task_q, result_q, events, papers, directories, compact),
+            daemon=True,
+        )
+        slot = {"proc": proc, "task_q": task_q, "result_q": result_q, "pid": None, "started": 0.0}
+        proc.start()
+        deadline = time.perf_counter() + startup_timeout
+        while True:
+            try:
+                tag, payload = result_q.get(timeout=0.05)
+                if tag == "ready":
+                    return slot
+                if tag == "init_error":
+                    kill_slot(slot)
+                    raise RuntimeError(f"Worker failed to initialize: {payload}")
+            except queue.Empty:
+                if not proc.is_alive():
+                    exitcode = proc.exitcode
+                    kill_slot(slot)
+                    raise RuntimeError(f"Worker exited during startup (exitcode={exitcode})")
+                if time.perf_counter() >= deadline:
+                    kill_slot(slot)
+                    raise RuntimeError(f"Worker timed out during startup ({startup_timeout:.0f}s)")
+
+    slots: list[dict] = []
+    max_consecutive_crashes = max(4, workers * 2)
+    consecutive_crashes = 0
     try:
+        for _ in range(workers):
+            slots.append(spawn_slot())
         while pending or any(s["pid"] is not None for s in slots):
             progressed = False
             for idx, slot in enumerate(slots):
@@ -648,15 +674,18 @@ def _run_worker_pool(
                     continue
 
                 try:
-                    outcome = slot["result_q"].get_nowait()
+                    msg_item = slot["result_q"].get_nowait()
                 except queue.Empty:
-                    outcome = None
+                    msg_item = None
 
-                if outcome is not None:
-                    slot["pid"] = None
-                    record_fn(outcome)
-                    progressed = True
-                    continue
+                if msg_item is not None:
+                    tag, payload = msg_item
+                    if tag == "outcome":
+                        slot["pid"] = None
+                        consecutive_crashes = 0
+                        record_fn(payload)
+                        progressed = True
+                        continue
 
                 now = time.perf_counter()
                 elapsed = now - slot["started"]
@@ -691,6 +720,14 @@ def _run_worker_pool(
                         "error": f"{code}: {msg}", "issues": [],
                         "stages": {}, "elapsed": elapsed,
                     })
+                    if timed_out:
+                        consecutive_crashes = 0
+                    else:
+                        consecutive_crashes += 1
+                        if consecutive_crashes >= max_consecutive_crashes:
+                            raise RuntimeError(
+                                f"Aborting pool after {consecutive_crashes} consecutive worker crashes (last: {msg})"
+                            )
                     slots[idx] = spawn_slot()
                     progressed = True
 
@@ -715,6 +752,18 @@ def main(argv=None) -> int:
     )
     from reference_pipeline.main import _write_reference_issue_array, _write_reference_statistics
     from reference_pipeline.manual_retry import _summarize
+
+    # Fail fast before spawning workers (also catches stale sys.modules after git pull under %run).
+    try:
+        _get_worker_ctx()
+    except ImportError as exc:
+        logger.error(
+            "[M2] Failed to import pipeline stages (%s). "
+            "If you used '%%run run_m2.py' in Colab/Jupyter after git pull, "
+            "restart the runtime or run '!python run_m2.py' instead.",
+            exc,
+        )
+        return 1
 
     papers = (args.papers_dir or (PAPERS if PAPERS.is_dir() else ROOT / "papers")).resolve()
     references = args.reference_output.resolve()
@@ -913,6 +962,9 @@ def main(argv=None) -> int:
                         len(issue_publications[name]), extra)
         logger.info("[M2] Reference export: %s", reference_export)
         logger.info("[M2] Full-text export: %s", out_dir)
+    except RuntimeError as exc:
+        logger.error("[M2] Aborted: %s", exc)
+        code = 1
     except KeyboardInterrupt:
         logger.info("[M2] Interrupted: run the same command again to resume.")
         code = 130
