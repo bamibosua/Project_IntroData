@@ -12,9 +12,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CLEANING_DIR = PROJECT_ROOT / "data" / "output" / "m3-cleaning"
-DEFAULT_MANUAL_ROOT = PROJECT_ROOT / "data" / "input"
-DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "output" / "m3-labeling"
+DEFAULT_CLEANING_DIR = PROJECT_ROOT / "data" / "milestone3" / "cleaned"
+DEFAULT_MANUAL_ROOT = PROJECT_ROOT / "data" / "input" / "milestone3" / "manual_labeling"
+DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "milestone3" / "labels"
 DEFAULT_MEMBER_DIRS = ("Minh_Hang", "Trong_Nhan", "Vinh_Nguyen", "Yen_Vy")
 
 VALID_LABEL_STATUSES = frozenset({"matched", "no_match"})
