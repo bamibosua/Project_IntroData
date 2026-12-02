@@ -24,6 +24,9 @@ import numpy as np
 import pandas as pd
 
 from .config import (CAND_COLUMN, ENTRY_KEYS, GROUP_COLUMNS, LABEL_COLUMN, META_COLUMNS, SOURCE_COLUMN, TOP_K)
+from src.milestone3_feature_engineering.feature_engineering.feature_selection import (
+    DEFAULT_FEATURE_SET, FEATURE_SET_METADATA, TFIDF_COLUMN,
+)
 
 # --------------------------------------------------------------------------------------------- data
 
@@ -40,6 +43,88 @@ def load_table(path: str | Path) -> pd.DataFrame:
     if suffix == ".csv":
         return pd.read_csv(path, dtype={c: str for c in ids if c in pd.read_csv(path, nrows=0).columns})
     raise ValueError(f"Unsupported table format: {path} (use .parquet, .jsonl or .csv)")
+
+
+def _parquet_feature_columns(path, feature_set, required_features, legacy_names=None):
+    from pyarrow import parquet, types
+
+    schema = parquet.read_schema(path)
+    numeric = [
+        field.name for field in schema if field.name not in META_COLUMNS and (
+            types.is_integer(field.type) or types.is_floating(field.type) or types.is_boolean(field.type)
+        )
+    ]
+    raw_sets = (schema.metadata or {}).get(FEATURE_SET_METADATA)
+    if required_features is not None:
+        names = list(required_features)
+    elif raw_sets is not None:
+        sets = json.loads(raw_sets)
+        selected = feature_set or DEFAULT_FEATURE_SET
+        if selected not in sets:
+            raise ValueError(f"Unknown feature set {selected} in {path}")
+        names = sets[selected]
+    else:
+        if feature_set not in (None, "E1"):
+            raise ValueError(f"Feature set {feature_set} requires a V2 feature export: {path}")
+        # Older standalone outputs can contain a retired, all-null TF-IDF column.
+        names = legacy_names if legacy_names is not None else [name for name in numeric if name != TFIDF_COLUMN]
+
+    if (not isinstance(names, list) or not names
+            or any(not isinstance(name, str) or name not in numeric for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError(f"Invalid or missing model feature columns in {path}: {names}")
+    return names, schema.names
+
+
+def load_feature_data(path: str | Path, partitions=("train", "valid", "test"),
+                      *, feature_set=None, required_features=None) -> pd.DataFrame:
+    """Load one experiment or the exact columns of a previously fitted model."""
+    path = Path(path)
+    shared = [*ENTRY_KEYS, CAND_COLUMN, LABEL_COLUMN, "partition", "label_source"]
+    if not path.is_dir():
+        if path.suffix.lower() != ".parquet":
+            if feature_set is not None:
+                raise ValueError("Named feature sets require a Parquet export")
+            return load_table(path)
+        names, available = _parquet_feature_columns(path, feature_set, required_features)
+        columns = [name for name in shared if name in available] + names
+        if "source" in available:
+            columns.append("source")
+        return pd.read_parquet(path, columns=columns)
+
+    if not (path / "COMPLETE").is_file():
+        raise ValueError(f"Feature run is incomplete: {path}")
+    features_dir = path / "features"
+    legacy_names = None
+    if not features_dir.is_dir():
+        features_dir = path
+        legacy_names = json.loads((path / "feature_columns.json").read_text(encoding="utf-8"))
+
+    frames = []
+    expected = None
+    for partition in partitions:
+        table_path = features_dir / f"{partition}_features.parquet"
+        names, _ = _parquet_feature_columns(table_path, feature_set, required_features, legacy_names)
+        if expected is not None and names != expected:
+            raise ValueError(f"Inconsistent model feature columns in {table_path}")
+        expected = names
+        frame = pd.read_parquet(table_path, columns=[*shared, *names])
+        if not frame["partition"].eq(partition).fillna(False).all():
+            raise ValueError(f"Unexpected split in {table_path}")
+        frames.append(frame)
+    return frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
+
+
+def no_candidate_labels(path: str | Path, partition: str, splits) -> pd.DataFrame | None:
+    path = Path(path)
+    if not path.is_dir():
+        return None
+    entries = pd.read_parquet(path / "entry_index.parquet",
+                              columns=[*ENTRY_KEYS, "partition", "label_source", "label_status", "candidate_count"],
+                              filters=[("partition", "=", partition), ("candidate_count", "=", 0)])
+    entries = attach_partition(entries, splits)
+    labeled_empty = entries["label_status"].isin(["matched", "no_match"])
+    return entries.loc[labeled_empty, [*ENTRY_KEYS, SOURCE_COLUMN]]
 
 
 def save_table(df: pd.DataFrame, path: str | Path) -> None:
@@ -94,9 +179,19 @@ def _pub_key(series: pd.Series) -> pd.Series:
 def attach_partition(df: pd.DataFrame, splits: dict[str, list[str]]) -> pd.DataFrame:
     """Add `partition` (train/valid/test) and normalize `source` (manual/auto); drop unsplit publications."""
     key = _pub_key(df[ENTRY_KEYS[0]])
-    part = {_pub: name for name in ("train", "valid", "test") for _pub in _pub_key(pd.Series(splits[name]))}
+    part = {}
+    for name in ("train", "valid", "test"):
+        for publication in _pub_key(pd.Series(splits[name], dtype="string")):
+            if publication in part and part[publication] != name:
+                raise ValueError(f"Publication appears in multiple splits: {publication}")
+            part[publication] = name
+    assigned = key.map(part)
+    if "partition" in df:
+        conflicting = df["partition"].notna() & df["partition"].ne(assigned).fillna(True)
+        if conflicting.any():
+            raise ValueError("Feature partitions disagree with the supplied publication splits")
     df = df.copy()
-    df["partition"] = key.map(part)
+    df["partition"] = assigned
     keep = df["partition"].notna()
     df, key = df[keep].reset_index(drop=True), key[keep].reset_index(drop=True)
     if SOURCE_COLUMN not in df.columns:
@@ -122,7 +217,10 @@ def feature_columns(df: pd.DataFrame, exclude: tuple[str, ...] | list[str] = ())
 
 
 def design_matrix(df: pd.DataFrame, features: list[str]) -> np.ndarray:
-    return df[features].astype(float).fillna(0.0).to_numpy()
+    missing = set(features) - set(df.columns)
+    if missing:
+        raise ValueError(f"The model expects missing features: {sorted(missing)}. Train with the current feature set.")
+    return df[features].to_numpy(dtype=np.float32, na_value=0.0)
 
 
 def labeled(df: pd.DataFrame) -> pd.DataFrame:
@@ -237,7 +335,8 @@ def rank_candidates(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K) -> pd.
     return wide.reset_index()
 
 
-def reciprocal_ranks(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K) -> pd.DataFrame:
+def reciprocal_ranks(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K,
+                     *, empty_entries: pd.DataFrame | None = None) -> pd.DataFrame:
     """One row per labeled entry: its 1/rank of the true reference inside the top k (0 when absent / no truth)."""
     work = df[ENTRY_KEYS + [CAND_COLUMN, LABEL_COLUMN, SOURCE_COLUMN]].copy()
     work["_score"] = scores
@@ -253,12 +352,17 @@ def reciprocal_ranks(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K) -> pd
         rows.append({ENTRY_KEYS[0]: key[0], ENTRY_KEYS[1]: key[1], SOURCE_COLUMN: group[SOURCE_COLUMN].iloc[0],
                      "has_truth": rank is not None, "rank": rank,
                      "rr": (1.0 / rank) if rank is not None and rank <= k else 0.0})
-    return pd.DataFrame(rows)
+    if empty_entries is not None:
+        # A labeled entry with no candidates contributes zero to the MRR denominator.
+        rows.extend({**entry, "has_truth": False, "rank": None, "rr": 0.0}
+                    for entry in empty_entries.to_dict("records"))
+    return pd.DataFrame(rows, columns=[*ENTRY_KEYS, SOURCE_COLUMN, "has_truth", "rank", "rr"])
 
 
-def mrr_report(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K) -> dict[str, Any]:
+def mrr_report(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K,
+               *, empty_entries: pd.DataFrame | None = None) -> dict[str, Any]:
     """MRR@k as the statement defines it (every labeled entry counts, no-truth entries score 0) plus extras."""
-    rr = reciprocal_ranks(df, scores, k)
+    rr = reciprocal_ranks(df, scores, k, empty_entries=empty_entries)
     if rr.empty:
         return {"entries": 0, f"MRR@{k}": None}
     with_truth = rr[rr["has_truth"]]

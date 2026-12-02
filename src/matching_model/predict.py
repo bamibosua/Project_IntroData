@@ -15,7 +15,7 @@ import joblib
 import pandas as pd
 
 from .common import (CAND_COLUMN, ENTRY_KEYS, LABEL_COLUMN, TOP_K, attach_partition, design_matrix, load_splits,
-                     load_table, rank_candidates, save_table)
+                     load_feature_data, load_table, rank_candidates, save_table)
 
 COLUMNS = ["arxiv_id", "partition", "citation_key", "groundtruth_arxiv_id", *[f"cand_{i}" for i in range(1, TOP_K + 1)]]
 
@@ -23,17 +23,20 @@ COLUMNS = ["arxiv_id", "partition", "citation_key", "groundtruth_arxiv_id", *[f"
 def build_predictions(features_path, splits_path, model_file, bibtex_path=None) -> pd.DataFrame:
     bundle = joblib.load(model_file)
     splits = load_splits(splits_path)
-    df = attach_partition(load_table(features_path), splits)
+    run = Path(features_path)
+    df = attach_partition(load_feature_data(run, required_features=bundle["features"]), splits)
     df = df.sort_values(ENTRY_KEYS + [CAND_COLUMN], kind="stable").reset_index(drop=True)
-    scores = bundle["scorer"].score(design_matrix(df, bundle["features"]))
+    scores = bundle["scorer"].score(design_matrix(df, bundle["features"])) if not df.empty else []
 
     top = rank_candidates(df, scores, TOP_K)
     truth = (df[df[LABEL_COLUMN] == 1].drop_duplicates(ENTRY_KEYS)[ENTRY_KEYS + [CAND_COLUMN]]
              .rename(columns={CAND_COLUMN: "groundtruth_arxiv_id"}))
     entries = df[ENTRY_KEYS + ["partition"]].drop_duplicates(ENTRY_KEYS)
-    if bibtex_path is not None:
-        # Entries without any candidate reference have no feature row, but still get a row (null candidates).
-        every = attach_partition(load_table(bibtex_path)[ENTRY_KEYS].drop_duplicates(), splits)
+    all_entries = run / "entry_index.parquet" if run.is_dir() else bibtex_path
+    if all_entries is not None:
+        # Include entries with no candidate reference so that the output covers the entire selected pool.
+        entry_columns = [*ENTRY_KEYS, "partition"] if run.is_dir() else ENTRY_KEYS
+        every = attach_partition(load_table(all_entries)[entry_columns].drop_duplicates(), splits)
         entries = pd.concat([entries, every[ENTRY_KEYS + ["partition"]]]).drop_duplicates(ENTRY_KEYS)
     out = entries.merge(top, on=ENTRY_KEYS, how="left").merge(truth, on=ENTRY_KEYS, how="left")
     out = out[COLUMNS].sort_values(["arxiv_id", "citation_key"]).reset_index(drop=True)
