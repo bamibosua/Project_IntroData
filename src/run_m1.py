@@ -9,23 +9,23 @@ import threading
 import time
 
 if __package__:
-    from . import m1_benchmark as benchmark
-    from .entry_discovery import run_entry_discovery as entry
-    from .entry_discovery.arxiv_cooldown import SharedCooldown
-    from .entry_discovery.discovery import ArxivClient
-    from .downloader.client import FastArxivClient
-    from .downloader.runner import download_stream
-    from .references_crawler import config, crawl_references as references
-    from .references_crawler.s2_client import S2Client
+    from .m1 import benchmark
+    from .m1.entry_discovery import run_entry_discovery as entry
+    from .m1.entry_discovery.arxiv_cooldown import SharedCooldown
+    from .m1.entry_discovery.discovery import ArxivClient
+    from .m1.downloader.client import FastArxivClient
+    from .m1.downloader.runner import download_stream
+    from .m1.references_crawler import config, crawl_references as references
+    from .m1.references_crawler.s2_client import S2Client
 else:
-    import m1_benchmark as benchmark
-    from entry_discovery import run_entry_discovery as entry
-    from entry_discovery.arxiv_cooldown import SharedCooldown
-    from entry_discovery.discovery import ArxivClient
-    from downloader.client import FastArxivClient
-    from downloader.runner import download_stream
-    from references_crawler import config, crawl_references as references
-    from references_crawler.s2_client import S2Client
+    from m1 import benchmark
+    from m1.entry_discovery import run_entry_discovery as entry
+    from m1.entry_discovery.arxiv_cooldown import SharedCooldown
+    from m1.entry_discovery.discovery import ArxivClient
+    from m1.downloader.client import FastArxivClient
+    from m1.downloader.runner import download_stream
+    from m1.references_crawler import config, crawl_references as references
+    from m1.references_crawler.s2_client import S2Client
 
 logger = logging.getLogger(__name__)
 

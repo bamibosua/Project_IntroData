@@ -1,6 +1,6 @@
 # Project_IntroData
 How to run the reference extraction and deduplication pipeline on the provided sample data.
-`python .\src\reference_pipeline\main.py`
+`python .\src\m2\reference_pipeline\main.py`
 <div align="center">
 
   <!-- BADGES (CĂN GIỮA & PHÓNG TO) -->
@@ -29,7 +29,7 @@ This guide explains how to set up the environment and run the crawling and clean
 
 ## Environment Setup
 
-Use Python 3.12 or a compatible newer version. Keep the complete `src` folder, including its subfolders, `requirements.txt`, and `entry_discovery/team_ranges.json`.
+Use Python 3.12 or a compatible newer version. Keep the complete `src` folder, including its subfolders, `requirements.txt`, and `m1/entry_discovery/team_ranges.json`.
 
 Create the environment from the project root, where `src` is located.
 
@@ -51,7 +51,7 @@ For Google Colab, use the runtime's Python environment and follow the setup cell
 
 ## Crawling Section
 
-The crawling pipeline discovers the assigned arXiv papers, downloads available LaTeX/BibTeX sources, and retrieves references from Semantic Scholar. Check the assigned ranges in `src/entry_discovery/team_ranges.json` before starting. An Internet connection is required.
+The crawling pipeline discovers the assigned arXiv papers, downloads available LaTeX/BibTeX sources, and retrieves references from Semantic Scholar. Check the assigned ranges in `src/m1/entry_discovery/team_ranges.json` before starting. An Internet connection is required.
 
 ### Run locally
 

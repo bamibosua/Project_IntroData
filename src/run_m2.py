@@ -38,11 +38,20 @@ import threading
 import time
 
 SRC = Path(__file__).resolve().parent
-ROOT = SRC.parent
-if str(SRC) not in sys.path:
-    sys.path.insert(0, str(SRC))
-
-import m2_benchmark as benchmark  # noqa: E402
+import m2.benchmark as benchmark  # noqa: E402
+from m2.paths import (  # noqa: E402
+    CLEANED_DIR as CLEANED,
+    DATA_M1_DIR as DATA_M1,
+    DATA_M2_DIR as DATA_M2,
+    DEDUP_DIR as DEDUP,
+    LOGS_DIR as LOGS,
+    PAPERS_DIR as PAPERS,
+    PARSED_DIR as PARSED,
+    PROJECT_ROOT as ROOT,
+    REFERENCES_DIR as REFERENCES,
+    SPOOL_DIR as SPOOL,
+    WORK_DIR as WORK,
+)
 from m2.publication import (  # noqa: E402, F401
     _format_dedup_issue,
     _get_worker_ctx,
@@ -67,17 +76,6 @@ from m2.worker_pool import (  # noqa: E402
 )
 
 logger = logging.getLogger("run_m2")
-
-DATA_M1 = ROOT / "data" / "milestone1"
-DATA_M2 = ROOT / "data" / "milestone2"
-PAPERS = DATA_M1 / "papers"
-PARSED = DATA_M2 / "parsed_structure"
-CLEANED = DATA_M2 / "cleaned_structure"
-REFERENCES = DATA_M2 / "reference_output"
-DEDUP = DATA_M2 / "dedup_fulltext"
-SPOOL = DEDUP / "_spool"
-WORK = DATA_M2 / "meta" / "work"
-LOGS = DATA_M2 / "meta" / "logs"  # <stage>_errors.jsonl, one file per stage
 
 
 def _select(args, papers: Path) -> list[str]:
@@ -110,12 +108,12 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    from dedup_fulltext.runner import _Totals, _write_json_atomic
-    from reference_pipeline.exporting.reference_output_layout import (
+    from m2.dedup_fulltext.runner import _Totals, _write_json_atomic
+    from m2.reference_pipeline.exporting.reference_output_layout import (
         PAPER_OUTPUT_GROUPS, move_legacy_reference_reports, reference_reports_dir,
     )
-    from reference_pipeline.main import _write_reference_issue_array, _write_reference_statistics
-    from reference_pipeline.manual_retry import _summarize
+    from m2.reference_pipeline.main import _write_reference_issue_array, _write_reference_statistics
+    from m2.reference_pipeline.manual_retry import _summarize
 
     # Fail fast before spawning workers (also catches stale sys.modules after git pull under %run).
     try:

@@ -34,11 +34,11 @@ def _get_worker_ctx() -> dict:
     """Import stage modules and compute parser code signature once per worker process."""
     global _WORKER_CTX
     if _WORKER_CTX is None:
-        from parsing.runner import _code_signature, parse_publication_fast
-        from cleanup_normalize import cleanup_leaves
-        from dedup_fulltext.engine import deduplicate_publication
-        from reference_pipeline.main import process_single_paper
-        from reference_pipeline.exporting.reference_output_layout import paper_output_paths
+        from m2.parsing.runner import _code_signature, parse_publication_fast
+        from m2.cleanup_normalize import cleanup_leaves
+        from m2.dedup_fulltext.engine import deduplicate_publication
+        from m2.reference_pipeline.main import process_single_paper
+        from m2.reference_pipeline.exporting.reference_output_layout import paper_output_paths
 
         _WORKER_CTX = {
             "parse_publication_fast": parse_publication_fast,
