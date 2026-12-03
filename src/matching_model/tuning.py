@@ -76,7 +76,7 @@ def score_valid(df: pd.DataFrame, features: list[str], model: str, params: dict 
 def compare(features_path, splits_path, out_dir=PREDICTIONS_DIR / "tuning", seed: int = 42,
             exclude: list[str] | None = None, feature_set: str | None = None, labels_path=None,
             max_auto_train: int | None = MAX_AUTO_TRAIN_PUBS, strict: bool = False,
-            run_name: str = "") -> pd.DataFrame:
+            run_name: str = "", models: list[str] | None = None) -> pd.DataFrame:
     splits = load_splits(splits_path)
     labels = load_labels(labels_path) if labels_path else None
     df = load_dataset(features_path, splits_path, labels_path, ("train", "valid"), max_auto_train, seed,
@@ -86,8 +86,15 @@ def compare(features_path, splits_path, out_dir=PREDICTIONS_DIR / "tuning", seed
     fset = feature_set or DEFAULT_FEATURE_SET
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    if models:
+        unknown = [m for m in models if m not in MODEL_NAMES]
+        if unknown:
+            raise ValueError(f"Unknown model(s) {unknown}. Choose from {list(MODEL_NAMES)}")
+        chosen_models = models
+    else:
+        chosen_models = available_models()
     rows = []
-    for model in available_models():
+    for model in chosen_models:
         report = score_valid(df, features, model, None, seed, expected_valid)
         rows.append({"model": model, "feature_set": fset, **report})
         append_experiment_log(out, {
@@ -188,6 +195,9 @@ def main(argv=None) -> int:
         p.add_argument("--exclude-features", default="", help="comma-separated feature columns to leave out")
         p.add_argument("--strict", action="store_true",
                        help="fail if any valid publication or labeled entry is missing from features")
+        if name == "compare":
+            p.add_argument("--models", default="",
+                           help=f"comma-separated models to compare (default: all installed from {','.join(MODEL_NAMES)})")
         if name == "tune":
             p.add_argument("--model", required=True, choices=MODEL_NAMES)
             p.add_argument("--trials", type=int, default=30)
@@ -195,8 +205,9 @@ def main(argv=None) -> int:
     exclude = [c for c in args.exclude_features.split(",") if c]
     features = args.features or DEFAULT_PATHS.feature_run()
     if args.command == "compare":
+        models = [m.strip() for m in args.models.split(",") if m.strip()] or None
         compare(features, args.splits, args.out_dir, args.seed, exclude, args.feature_set, args.labels,
-                args.max_auto_pubs, args.strict, args.run_name)
+                args.max_auto_pubs, args.strict, args.run_name, models=models)
     else:
         tune(features, args.splits, args.model, args.trials, args.out_dir, args.seed, exclude, args.feature_set,
              args.labels, args.max_auto_pubs, args.strict, args.run_name)
