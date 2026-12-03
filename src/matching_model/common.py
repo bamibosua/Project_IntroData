@@ -384,8 +384,9 @@ def check_coverage(df: pd.DataFrame, splits: dict[str, list[str]], labels: pd.Da
         unexpected_missing_entries = int(len(need_rows) - sum(present_mask))
 
     if zero_cand_entries:
+        zero_matched = int((expected["zero_candidates"] & expected["has_truth"]).sum())
         print(f"[INFO] Partition '{partition}': {zero_cand_entries:,} labeled entries have 0 candidates "
-              f"(included in |Q| with score 0)")
+              f"({zero_matched:,} matched -> scored 0 in |Q|; {zero_cand_entries - zero_matched:,} no_match -> excluded from |Q|)")
 
     missing_pubs = sorted(expected_pubs - actual_pubs - zero_cand_pubs)
     if missing_pubs or unexpected_missing_entries:
@@ -565,7 +566,7 @@ def rank_candidates(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K) -> pd.
 
 def reciprocal_ranks(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K,
                      expected_entries: pd.DataFrame | None = None) -> pd.DataFrame:
-    """One row per labeled entry: 1/rank of true reference inside top k (0 when absent, no truth, or 0 candidates)."""
+    """One row per labeled entry: 1/rank of true reference inside top k (0 when absent or outside top k)."""
     work = df[ENTRY_KEYS + [CAND_COLUMN, LABEL_COLUMN, SOURCE_COLUMN]].copy()
     work["_score"] = scores
     work = work.sort_values(ENTRY_KEYS + ["_score"], ascending=[True, True, False], kind="stable")
@@ -580,6 +581,17 @@ def reciprocal_ranks(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K,
     out["missing_candidates"] = False
 
     if expected_entries is not None and not expected_entries.empty:
+        # Preserve has_truth=True even if a matched entry's groundtruth was absent from candidates (rr=0.0).
+        exp_truth_keys = set(zip(
+            expected_entries.loc[expected_entries["has_truth"], "_pub"],
+            expected_entries.loc[expected_entries["has_truth"], ENTRY_KEYS[1]],
+        ))
+        if exp_truth_keys:
+            out_keys = zip(_pub_key(out[ENTRY_KEYS[0]]), out[ENTRY_KEYS[1]])
+            out["has_truth"] = out["has_truth"] | np.fromiter(
+                (key in exp_truth_keys for key in out_keys), dtype=bool, count=len(out)
+            )
+
         seen = set(zip(_pub_key(out[ENTRY_KEYS[0]]), out[ENTRY_KEYS[1]]))
         missing_mask = [key not in seen for key in zip(expected_entries["_pub"], expected_entries[ENTRY_KEYS[1]])]
         if any(missing_mask):
@@ -593,28 +605,28 @@ def reciprocal_ranks(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K,
 
 def mrr_report(df: pd.DataFrame, scores: np.ndarray, k: int = TOP_K,
                expected_entries: pd.DataFrame | None = None) -> dict[str, Any]:
-    """MRR@k per matching.md (every labeled entry counts, no-truth/0-candidate entries score 0) + Oracle ceiling."""
+    """Official MRR@k: |Q| counts matched entries only (per instructor Q&A; no_match entries are excluded from |Q|)."""
     rr = reciprocal_ranks(df, scores, k, expected_entries)
     if rr.empty:
-        return {"entries": 0, f"MRR@{k}": None}
+        return {"entries": 0, "entries_total_labeled": 0, f"MRR@{k}": None}
     with_truth = rr[rr["has_truth"]]
-    oracle = float(len(with_truth) / len(rr))
     report: dict[str, Any] = {
-        "entries": int(len(rr)),
-        "entries_with_true_reference": int(len(with_truth)),
-        "entries_missing_from_features": int(rr["missing_candidates"].sum()),
-        f"MRR@{k}": float(rr["rr"].mean()),
-        f"MRR@{k}_oracle_ceiling": oracle,
-        f"MRR@{k}_only_entries_with_true_reference": float(with_truth["rr"].mean()) if len(with_truth) else None,
+        "entries": int(len(with_truth)),
+        "entries_total_labeled": int(len(rr)),
+        "entries_no_match": int(len(rr) - len(with_truth)),
+        "entries_missing_from_features": int(with_truth["missing_candidates"].sum()),
+        f"MRR@{k}": float(with_truth["rr"].mean()) if len(with_truth) else None,
         "hit@1": float((with_truth["rank"] == 1).mean()) if len(with_truth) else None,
         f"hit@{k}": float((with_truth["rank"] <= k).mean()) if len(with_truth) else None,
+        f"MRR@{k}_including_no_match": float(rr["rr"].mean()),
     }
     for name, part in rr.groupby(SOURCE_COLUMN):
         p_truth = part[part["has_truth"]]
-        report[f"MRR@{k}_{name}"] = float(part["rr"].mean())
-        report[f"MRR@{k}_oracle_{name}"] = float(len(p_truth) / len(part))
-        report[f"MRR@{k}_with_truth_{name}"] = float(p_truth["rr"].mean()) if len(p_truth) else None
-        report[f"entries_{name}"] = int(len(part))
+        report[f"MRR@{k}_{name}"] = float(p_truth["rr"].mean()) if len(p_truth) else None
+        report[f"hit@1_{name}"] = float((p_truth["rank"] == 1).mean()) if len(p_truth) else None
+        report[f"entries_{name}"] = int(len(p_truth))
+        report[f"entries_total_{name}"] = int(len(part))
+        report[f"MRR@{k}_including_no_match_{name}"] = float(part["rr"].mean())
     return report
 
 
@@ -647,27 +659,24 @@ def feature_importance_mrr(part: pd.DataFrame, scorer: Scorer, features: list[st
     X = design_matrix(part, features)
     base = mrr_report(part, scorer.score(X), k, expected_entries)
     base_mrr = base.get(f"MRR@{k}") or 0.0
-    base_truth = base.get(f"MRR@{k}_only_entries_with_true_reference") or 0.0
     base_manual = base.get(f"MRR@{k}_manual")
     native = _native_importances(scorer, len(features))
     rng = np.random.default_rng(seed)
 
     rows = []
     for col_idx, name in enumerate(features):
-        drops, truth_drops, manual_drops = [], [], []
+        drops, manual_drops = [], []
         X_perm = X.copy()
         for _ in range(repeats):
             X_perm[:, col_idx] = rng.permutation(X[:, col_idx])
             rep = mrr_report(part, scorer.score(X_perm), k, expected_entries)
             drops.append(base_mrr - (rep.get(f"MRR@{k}") or 0.0))
-            truth_drops.append(base_truth - (rep.get(f"MRR@{k}_only_entries_with_true_reference") or 0.0))
             if base_manual is not None and rep.get(f"MRR@{k}_manual") is not None:
                 manual_drops.append(base_manual - rep[f"MRR@{k}_manual"])
         rows.append({
             "feature": name,
             f"mrr@{k}_drop": float(np.mean(drops)),
             f"mrr@{k}_drop_std": float(np.std(drops)),
-            f"mrr@{k}_with_truth_drop": float(np.mean(truth_drops)),
             f"mrr@{k}_manual_drop": float(np.mean(manual_drops)) if manual_drops else None,
             "native_importance": native[col_idx],
         })

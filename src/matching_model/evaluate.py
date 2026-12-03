@@ -47,7 +47,7 @@ def evaluate(features_path, splits_path, model_file=MODEL_PATH, partition: str =
             base_scores = part[base_col].fillna(-1.0).to_numpy()
             base = mrr_report(part, base_scores, expected_entries=expected)
             report[f"baseline_{base_col}_MRR@{TOP_K}"] = base[f"MRR@{TOP_K}"]
-            report[f"baseline_{base_col}_MRR@{TOP_K}_with_truth"] = base[f"MRR@{TOP_K}_only_entries_with_true_reference"]
+            report[f"baseline_{base_col}_hit@1"] = base["hit@1"]
             break
 
     report.update(
@@ -64,7 +64,7 @@ def evaluate(features_path, splits_path, model_file=MODEL_PATH, partition: str =
         publications_expected=int(len(splits.get(partition, []))),
     )
 
-    # Error analysis: every entry with a true reference not ranked first (no-truth entries only enter |Q|).
+    # Error analysis: every matched entry not ranked first (no_match entries are excluded from |Q|).
     rr = reciprocal_ranks(part, scores, expected_entries=expected)
     top = rank_candidates(part, scores)
     if expected is not None and not expected.empty:
@@ -95,8 +95,8 @@ def evaluate(features_path, splits_path, model_file=MODEL_PATH, partition: str =
             print(f"[IMPORTANCE] top-5 MRR@{TOP_K} drop: {top_feats} -> {imp_path}")
 
     print(json.dumps({k: v for k, v in report.items() if k != "features"}, indent=2))
-    print(f"[EVAL] {len(errors)} of {int(rr['has_truth'].sum())} entries with a true reference not ranked first "
-          f"(missing from features: {int(rr['missing_candidates'].sum())}) -> {out / f'errors_{partition}.csv'}")
+    print(f"[EVAL] {len(errors)} of {int(rr['has_truth'].sum())} matched entries not ranked first "
+          f"(missing from features: {int(rr.loc[rr['has_truth'], 'missing_candidates'].sum())}) -> {out / f'errors_{partition}.csv'}")
     print(f"[LOG] appended -> {out / 'experiment_log.csv'}")
     return report
 

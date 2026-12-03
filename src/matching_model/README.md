@@ -41,9 +41,10 @@ skipped cleanly by `compare`).
 * **Preserves missingness (`NaN` in `float32`):** Member 3 uses `null` for "no evidence" (not `0`, which means exact
   year match or beats rank 1 on `title_similarity_rank`). `hgb`/`lgbm*`/`xgb*` read `NaN` natively; `logreg`/`rf`
   median-impute inside their sklearn pipeline (fitted on `train` only).
-* **Exact `|Q|` denominator & Oracle ceiling:** Every labeled entry (including `no_match` and 0-candidate entries from
-  `entry_index.parquet`) counts in `|Q|` per `matching.md`. Reports print `MRR@5`, `MRR@5_oracle_ceiling`,
-  `MRR@5_only_entries_with_true_reference`, `manual`/`auto` splits, and a single-feature title baseline.
+* **Official `|Q|` denominator (matched entries only):** Per the instructor Q&A clarification, `|Q|` counts only
+  matched entries (entries with a true reference; `no_match` entries are excluded from `|Q|`, while matched entries
+  missing candidates score 0). Reports print `MRR@5`, `hit@1`, `hit@5`, `manual`/`auto` splits, a single-feature title
+  baseline, and `MRR@5_including_no_match` for reference.
 * **Full experiment audit trail:** `compare`, `tune`, and `evaluate` append every run to `experiment_log.jsonl` and
   `experiment_log.csv`; `evaluate` also writes `errors_<partition>.csv` and `feature_importance_<partition>.csv`
   (MRR@5 permutation importance; skip with `--no-importance`).

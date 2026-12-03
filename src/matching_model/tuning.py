@@ -97,9 +97,11 @@ def compare(features_path, splits_path, out_dir=PREDICTIONS_DIR / "tuning", seed
             **report, "features": features,
         })
         manual = report.get(f"{METRIC}_manual")
-        oracle = report.get(f"{METRIC}_oracle_ceiling")
-        print(f"[COMPARE] {model:12s} ({fset}) {METRIC} (valid) = {report[METRIC]:.4f}"
-              + (f" / oracle {oracle:.4f}" if oracle is not None else "")
+        hit1 = report.get("hit@1")
+        mrr_val = report.get(METRIC)
+        mrr_str = f"{mrr_val:.4f}" if mrr_val is not None else "None"
+        print(f"[COMPARE] {model:12s} ({fset}) {METRIC} (valid) = {mrr_str}"
+              + (f"  hit@1 = {hit1:.4f}" if hit1 is not None else "")
               + (f"  manual = {manual:.4f}" if manual is not None else "") + f"  ({report['fit_seconds']}s)")
     table = pd.DataFrame(rows).sort_values(
         [METRIC, f"{METRIC}_manual", "valid_logloss"], ascending=[False, False, True], na_position="last",
