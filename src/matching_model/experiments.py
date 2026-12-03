@@ -39,6 +39,7 @@ from .common import (
     LABEL_COLUMN,
     SOURCE_COLUMN,
     TOP_K,
+    attach_labels,
     attach_partition,
     check_coverage,
     design_matrix,
@@ -59,7 +60,7 @@ from .train import add_data_arguments
 MASK_SCENARIOS: dict[str, tuple[list[str], list[str]]] = {
     "1_full_main": ([], []),
     "2_no_id": (
-        ["arxiv_id_match", "doi_match_ref_arxiv", "bib_arxiv_id_ambiguous"],
+        ["arxiv_id_match", "doi_match_ref_arxiv", "eprint_arxiv_id_match", "bib_arxiv_id_ambiguous"],
         ["arxiv_id_available"],
     ),
     "3_no_year": (
@@ -89,7 +90,8 @@ MASK_SCENARIOS: dict[str, tuple[list[str], list[str]]] = {
             "title_exact", "title_token_jaccard", "title_token_containment", "title_char_trigram_dice",
             "title_length_ratio", "title_word_bigram_jaccard", "title_tfidf_cosine",
             "title_similarity_rank", "title_score_gap_to_best_other", "title_score_relative_mean",
-            "key_title_hint_match", "arxiv_id_match", "doi_match_ref_arxiv", "bib_arxiv_id_ambiguous",
+            "key_title_hint_match", "arxiv_id_match", "doi_match_ref_arxiv", "eprint_arxiv_id_match",
+            "bib_arxiv_id_ambiguous",
         ],
         ["title_available", "arxiv_id_available"],
     ),
@@ -198,7 +200,8 @@ def _entry_rejection_metrics(eval_df: pd.DataFrame, scores: np.ndarray, model_la
     grouped = tmp.groupby(ENTRY_KEYS, sort=False)
     has_match = grouped[LABEL_COLUMN].max().astype(int)
     top1 = grouped["score"].first()
-    top2 = grouped["score"].nth(1).reindex(has_match.index).fillna(0.0)
+    tmp["_pos"] = grouped.cumcount()
+    top2 = tmp.loc[tmp["_pos"] == 1].set_index(ENTRY_KEYS)["score"].reindex(has_match.index).fillna(0.0)
     margin = top1 - top2
 
     y_true = has_match.to_numpy()
@@ -378,6 +381,8 @@ def run_experiments(
     # 3a. Manual-only (0 auto pubs)
     if manual_train_df.empty and manual_train_pubs:
         raw_m = load_feature_data(features_path, ("train",), pubs=manual_train_pubs, required_features=features)
+        if labels is not None:
+            raw_m = attach_labels(raw_m, labels)
         manual_train_df = attach_partition(raw_m, splits)
     if not manual_train_df.empty and len(labeled(manual_train_df)):
         sc_manual = fit_on_partition(manual_train_df, bundle["model"], bundle.get("params", {}), features, "train", seed)
@@ -390,6 +395,8 @@ def run_experiments(
     if top10_auto_pubs:
         top10_pubs = sorted(set(manual_train_pubs) | set(top10_auto_pubs))
         raw_top10 = load_feature_data(features_path, ("train",), pubs=top10_pubs, required_features=features)
+        if labels is not None:
+            raw_top10 = attach_labels(raw_top10, labels)
         top10_df = attach_partition(raw_top10, splits)
         if not top10_df.empty and len(labeled(top10_df)):
             sc_top10 = fit_on_partition(top10_df, bundle["model"], bundle.get("params", {}), features, "train", seed)
