@@ -192,15 +192,10 @@ def validate_labels(
             f"{manual_below_floor}"
         )
 
-    if len(auto_pubs) < max(min_auto_pubs_floor, min_auto_10pct_candidates):
+    if len(auto_pubs) < max(min_auto_pubs_floor, min_auto_10pct_assigned):
         errors.append(
             f"auto publications {len(auto_pubs)} < required max({min_auto_pubs_floor}, "
-            f"10% of remaining candidates = {min_auto_10pct_candidates})"
-        )
-    if len(auto_pubs) < min_auto_10pct_assigned:
-        warnings.append(
-            f"auto publications {len(auto_pubs)} < 10% of all {remaining_assigned} remaining assigned pubs "
-            f"({min_auto_10pct_assigned})"
+            f"10% of remaining assigned pubs = {min_auto_10pct_assigned})"
         )
 
     quarantined = load_quarantine_ref_conflicts(cleaning_dir)
