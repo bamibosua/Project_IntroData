@@ -27,7 +27,8 @@ from src.m3_labeling.common import (
 from src.m3_paths import DEFAULT_PATHS, FEATURES_DIR, SPLITS_PATH
 from src.reference_pipeline.processing.reference_normalizer import normalize_doi
 from src.milestone3_feature_engineering.feature_engineering.feature_selection import (
-    DEFAULT_FEATURE_SET, TFIDF_COLUMN, RELATIVE_COLUMNS, feature_sets, parquet_feature_metadata,
+    DEFAULT_FEATURE_SET, EPRINT_ARXIV_ID_MATCH, TFIDF_COLUMN, RELATIVE_COLUMNS,
+    feature_sets, parquet_feature_metadata,
 )
 from src.milestone3_feature_engineering.feature_engineering.relative_features import (
     add_relative_features, complete_entry_batches,
@@ -90,6 +91,7 @@ FEATURE_FIELDS = {
     'identifiers': (
         pa.field('arxiv_id_match', pa.uint8()),
         pa.field('doi_match_ref_arxiv', pa.uint8()),
+        pa.field(EPRINT_ARXIV_ID_MATCH, pa.uint8()),
         pa.field('bib_arxiv_id_ambiguous', pa.uint8(), nullable=False),
     ),
     'year': (
@@ -286,6 +288,19 @@ def author_initial_scores(left_authors, right_authors):
 
 
 @lru_cache(maxsize=65_536)
+def arxiv_id_from_eprint(eprint, archiveprefix):
+    archive = (archiveprefix or '').strip().casefold()
+    if archive == 'arxiv':
+        return normalize_arxiv_id(eprint)
+    if not archive:
+        # Without archiveprefix, require an explicit arXiv identifier inside eprint.
+        identifier = normalize_arxiv_id(eprint)
+        if identifier is not None and identifier in extract_arxiv_ids(eprint):
+            return identifier
+    return None
+
+
+@lru_cache(maxsize=65_536)
 def cited_arxiv_id(key, doi, url, journal, title, eprint, archiveprefix):
     # [THÊM] Chỉ lấy ID từ metadata BibTeX. Nếu có nhiều ID khác nhau thì để null.
     ids = {
@@ -296,10 +311,9 @@ def cited_arxiv_id(key, doi, url, journal, title, eprint, archiveprefix):
     doi_id = arxiv_id_from_doi(doi)
     if doi_id is not None:
         ids.add(doi_id)
-    if archiveprefix and archiveprefix.strip().lower() == 'arxiv':
-        eprint_id = normalize_arxiv_id(eprint)
-        if eprint_id is not None:
-            ids.add(eprint_id)
+    eprint_id = arxiv_id_from_eprint(eprint, archiveprefix)
+    if eprint_id is not None:
+        ids.add(eprint_id)
     if not ids:
         # A key that resembles an ID is weaker than a DOI or an explicit metadata ID.
         ids.update(extract_arxiv_ids(key))
@@ -348,11 +362,13 @@ def compute_features(row, ref_column):
 
     bib_doi = normalize_doi(row.get('bib_doi'))
     doi_arxiv_id = arxiv_id_from_doi(bib_doi)
+    eprint, archiveprefix = row.get('bib_eprint'), row.get('bib_archiveprefix')
+    eprint_arxiv_id = arxiv_id_from_eprint(eprint, archiveprefix)
     bib_cited_id, bib_id_ambiguous = cited_arxiv_id(
         row['citation_key'], bib_doi, row.get('bib_url'), row.get('bib_journal'),
-        row.get('bib_title'), row.get('bib_eprint'), row.get('bib_archiveprefix'),
+        row.get('bib_title'), eprint, archiveprefix,
     )
-    candidate_id = normalize_arxiv_id(ref_id) if bib_cited_id or doi_arxiv_id else None
+    candidate_id = normalize_arxiv_id(ref_id) if bib_cited_id or doi_arxiv_id or eprint_arxiv_id else None
     arxiv_id_available = bib_cited_id is not None and candidate_id is not None
 
     doi_year = extract_ref_year(None, doi_arxiv_id)
@@ -412,6 +428,10 @@ def compute_features(row, ref_column):
         # Compare the ID from the DOI specifically, including when the URL disagrees.
         'doi_match_ref_arxiv': (
             int(doi_arxiv_id == candidate_id) if doi_arxiv_id and candidate_id else None
+        ),
+        # [THÊM] So ID từ eprint riêng, kể cả khi DOI hoặc URL khác ID.
+        EPRINT_ARXIV_ID_MATCH: (
+            int(eprint_arxiv_id == candidate_id) if eprint_arxiv_id and candidate_id else None
         ),
         'title_available': int(title_available),
         'authors_available': int(authors_available),

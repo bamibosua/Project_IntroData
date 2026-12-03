@@ -26,7 +26,8 @@ SCHEMAS = {
                             ('ref_submission_date', S), ('ref_s2_id', S)]),
     'bibtex': pa.schema([pa.field('arxiv_id', S, False), pa.field('citation_key', S, False),
                         ('entry_type', S), ('title', S), ('authors', pa.list_(S)),
-                        ('year', pa.int32()), ('doi', S), ('journal', S), ('url', S)]),
+                        ('year', pa.int32()), ('doi', S), ('journal', S), ('url', S),
+                        ('eprint', S), ('archiveprefix', S)]),
     'elements': pa.schema([pa.field('element_id', S, False), pa.field('arxiv_id', S, False),
                           ('kind', S), ('content', S)]),
     'hierarchy': pa.schema([pa.field('arxiv_id', S, False), ('version', pa.int32()),
@@ -422,10 +423,10 @@ class Pipeline:
                     if entry: failed_keys.add(entry['ID'])
                     continue
                 key = entry['ID']
-                ep = entry.get('eprint')
-                if ep and arxiv_id(ep) == aid:
+                # Giữ eprint và archiveprefix từ BibTeX M2 để đối chiếu ID arXiv ở bước tạo feature.
+                eprint = text(entry.get('eprint'))
+                if eprint and arxiv_id(eprint) == aid:
                     self.issue('eprint_equals_citing_paper', aid, key)
-                # eprint is neither in the publication schema nor a reliable label.
                 if key.startswith('IEEEexample:') or key.startswith('IEEEhowto:'):
                     self.issue('template_bibtex_entry', aid, key, True); continue
                 year = entry.get('year', '').strip()
@@ -450,7 +451,8 @@ class Pipeline:
                 row = {'arxiv_id': aid, 'citation_key': key, 'entry_type': entry['ENTRYTYPE'],
                        'title': title, 'authors': authors(entry.get('author'), bib=True),
                        'year': yr, 'doi': doi, 'journal': bibtext(entry.get('journal') or entry.get('booktitle')),
-                       'url': text(entry.get('url'))}
+                       'url': text(entry.get('url')), 'eprint': eprint,
+                       'archiveprefix': text(entry.get('archiveprefix'))}
                 for field in ('title', 'authors', 'year'):
                     if row[field] is None: self.issue('bibtex_missing_' + field, aid, key)
                 groups[key].append(row)

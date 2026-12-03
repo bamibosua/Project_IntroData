@@ -127,7 +127,9 @@ class CleaningTests(unittest.TestCase):
                 json.dumps({'2609.12844': {'old_k': 'new_k'}}), encoding='utf-8'
             )
             (with_ref / 'references.bib').write_text(
-                '@inproceedings{new_k,\n  title = {A Paper},\n  author = {Doe, Jane},\n  booktitle = {ICML},\n  year = {2024}\n}\n',
+                '@inproceedings{new_k,\n  title = {A Paper},\n  author = {Doe, Jane},\n'
+                '  booktitle = {ICML},\n  year = {2024},\n  eprint = {gr-qc/0001046v1},\n'
+                '  archiveprefix = {arXiv}\n}\n',
                 encoding='utf-8',
             )
             (without_ref / 'cite_map.json').write_text(json.dumps({}), encoding='utf-8')
@@ -167,8 +169,14 @@ class CleaningTests(unittest.TestCase):
             self.assertEqual(rows[0]['arxiv_id'], '2609.12844')
             self.assertEqual(rows[0]['citation_key'], 'new_k')
             self.assertEqual(rows[0]['journal'], 'ICML')
+            self.assertEqual(rows[0]['eprint'], 'gr-qc/0001046v1')
+            self.assertEqual(rows[0]['archiveprefix'], 'arXiv')
+            self.assertTrue(tbl.schema.field('eprint').nullable)
+            self.assertTrue(tbl.schema.field('archiveprefix').nullable)
             self.assertEqual(rows[1]['arxiv_id'], '2609.12846')
             self.assertEqual(rows[1]['citation_key'], 'leg_k')
+            self.assertIsNone(rows[1]['eprint'])
+            self.assertIsNone(rows[1]['archiveprefix'])
             self.assertEqual(p.coverage['2609.12844']['bibtex_status'], 'provisional')
             self.assertEqual(p.coverage['2609.12845']['bibtex_status'], 'empty')
             self.assertEqual(p.coverage['2609.12846']['bibtex_status'], 'provisional')

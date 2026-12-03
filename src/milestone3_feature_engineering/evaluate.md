@@ -2,7 +2,7 @@
 
 ## 1. Bộ feature V2
 
-Mỗi dòng mô tả một cặp giữa mục BibTeX và một reference ứng viên của cùng paper. E6 là bộ mặc định gồm **26 cột**. Các Parquet split lưu thêm 12 cột E1 để chạy đối chứng trên cùng cặp ứng viên và nhãn. Danh sách E1–E6 nằm trong metadata Parquet và được quản lý trong [feature_selection.py](feature_engineering/feature_selection.py).
+Mỗi dòng mô tả một cặp giữa mục BibTeX và một reference ứng viên của cùng paper. E6 là bộ mặc định gồm **26 cột**. Các Parquet split lưu thêm 12 cột E1 để chạy đối chứng trên cùng cặp ứng viên và nhãn. Danh sách E1–E7 nằm trong metadata Parquet của bản xuất mới và được quản lý trong [feature_selection.py](feature_engineering/feature_selection.py).
 
 | Nhóm | Các cột E6 |
 | --- | --- |
@@ -97,3 +97,50 @@ foreach ($experiment in @("E1", "E2", "E3", "E4", "E5", "E6")) {
     if ($LASTEXITCODE -ne 0) { throw "Evaluation failed for $experiment" }
 }
 ```
+
+## 6. Ablation cho ba feature định danh
+
+`arxiv_id_match` dùng arXiv ID tổng hợp từ BibTeX. `doi_match_ref_arxiv` dùng riêng ID trong DOI dạng arXiv.
+`eprint_arxiv_id_match` dùng riêng ID trong eprint. Cả ba so với `ref_arxiv_id` sau chuẩn hóa và bỏ hậu tố phiên bản.
+E7 lấy 26 cột của E6 rồi bổ sung cột eprint. E6 vẫn là bộ mặc định.
+
+| Cấu hình | ID tổng hợp | DOI | Eprint | Số cột |
+| --- | --- | --- | --- | ---: |
+| `combined_only` | Có | | | 25 |
+| `combined_doi` (E6) | Có | Có | | 26 |
+| `combined_eprint` | Có | | Có | 26 |
+| `all_three` (E7) | Có | Có | Có | 27 |
+
+```powershell
+python -X utf8 -m src.matching_model.tuning identifier-ablation --model hgb
+```
+
+Bốn cấu hình dùng cùng cặp ứng viên, nhãn, feature ngoài nhóm định danh, seed và tham số mô hình. Lệnh huấn luyện trên
+train và đánh giá trên valid. `MRR@5` và `hit@1` ở phần này dùng các mục có ground truth khớp theo quy ước hiện tại.
+Có thể dùng `--max-auto-pubs 0` để lấy toàn bộ train tự động.
+
+1. Đọc `identifier_coverage.csv` trong `analysis/` để xem tỷ lệ có điểm và số dòng có nhãn. Coverage tính theo cặp ứng viên.
+2. Đọc `identifier_spearman.csv` cùng `pairs_with_both`. Chỉ những dòng có điểm ở cả hai feature mới được tính tương quan.
+   Ô Spearman để trống nếu một feature có giá trị cố định trên phần giao hoặc không có đủ dữ liệu. `pairs_only_a` và
+   `pairs_only_b` cho biết số dòng chỉ một nguồn có điểm.
+3. So `all_three` với `combined_doi` để đo phần đóng góp của eprint khi DOI đã có mặt. Xem thêm
+   `combined_eprint` so với `combined_only` để đo đóng góp của eprint khi bỏ DOI khỏi model.
+   Đọc cả điểm chung và cột `MRR@5_manual` trong `identifier_ablation.csv`. Nhãn tự động có thể được tạo từ các quy tắc
+   dùng arXiv ID, nên kết quả trên nhãn thủ công giúp kiểm tra khả năng khái quát.
+
+### Kiểm tra trên mẫu 37 paper
+
+Mẫu dùng 21 paper có nhãn thủ công và 16 paper có nhãn tự động từ snapshot Parquet hiện có. Mẫu gồm 44.650 cặp
+ứng viên. Eprint và archiveprefix được đối chiếu với `references.bib` của từng paper. Kết quả coverage dưới đây
+tính trên các cặp có nhãn ở train.
+
+| Feature | Coverage thủ công (5.620 cặp) | Coverage tự động (9.091 cặp) |
+| --- | ---: | ---: |
+| `arxiv_id_match` | 19,38% | 36,88% |
+| `doi_match_ref_arxiv` | 0,48% | 14,63% |
+| `eprint_arxiv_id_match` | 19,38% | 36,88% |
+
+Spearman giữa điểm eprint và điểm tổng hợp là 1,00 trên 1.089 cặp thủ công và 3.353 cặp tự động có cả hai điểm.
+Cả bốn cấu hình đạt MRR@5 và Hit@1 bằng 1,00 trên 124 mục validation có ground truth khớp, trong đó 33 mục
+có nhãn thủ công. Trong mẫu này, eprint riêng cho cùng điểm và độ phủ với feature tổng hợp. Lượt chạy giới hạn ở
+mẫu và dùng snapshot nhãn địa phương. Cần kết quả trên tập đầy đủ để quyết định giữ E6 hay E7 cho model cuối.

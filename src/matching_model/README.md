@@ -8,7 +8,7 @@ publication, evaluates it with **MRR@5**, logs every experiment + feature import
 
 | input | default (`src/m3_paths.py`) | notes |
 | :--- | :--- | :--- |
-| `--features` | latest completed `data/milestone3/features/run_*/` | V2 directory with `COMPLETE`, `entry_index.parquet`, and `features/{train,valid,test}_features.parquet` carrying `m3_feature_sets` (`E1`–`E6`, default `E6` = 26 features) and pre-joined `label`. Single `.parquet`/`.csv`/`.jsonl` files are also supported. |
+| `--features` | latest completed `data/milestone3/features/run_*/` | V2 directory with `COMPLETE`, `entry_index.parquet`, and `features/{train,valid,test}_features.parquet` carrying `m3_feature_sets` (`E1`–`E7` on new exports, default `E6` = 26 features) and pre-joined `label`. Single `.parquet`/`.csv`/`.jsonl` files are also supported. |
 | `--splits` | `data/milestone3/labels/publication_splits.parquet` | `arxiv_id, partition [, label_source]` or `{train, valid, test}` JSON. |
 | `--labels` | *(optional)* | Only needed when `--features` is a standalone file without a `label` column. |
 
@@ -32,6 +32,16 @@ python -m src.matching_model.train    --model hgb --feature-set E6 --params '{"l
 python -m src.matching_model.evaluate --partition test --strict --run-name final_test
 python -m src.matching_model.predict  --strict
 ```
+
+Run the identifier ablation on a feature export generated with eprint and archiveprefix:
+
+```powershell
+python -m src.matching_model.tuning identifier-ablation --model hgb
+```
+
+This command measures the effect of adding DOI and eprint scores to the combined arXiv score.
+It writes validation results to `identifier_ablation.csv` in the tuning output directory.
+See the [identifier evaluation](../milestone3_feature_engineering/evaluate.md#6-ablation-cho-ba-feature-định-danh).
 
 Models: `logreg`, `rf`, `hgb` (sklearn), `lgbm`, `lgbm_ranker`, `xgb`, `xgb_ranker` (missing optional packages are
 skipped cleanly by `compare`).
