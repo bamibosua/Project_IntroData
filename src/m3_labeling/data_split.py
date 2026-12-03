@@ -41,15 +41,25 @@ def _select_manual_eval_pubs(
 ) -> tuple[set[str], set[str]]:
     """Select k manual publications for test and k for valid, balanced across member ranges.
 
-    Publications with fewer than 20 clean entries are kept in train so every test/valid
-    manual publication satisfies Q >= 20.
+    Prefer publications with >= 20 matched pairs so every test/valid manual publication satisfies
+    Q >= 20 under the matched-only definition; fall back to n_labeled >= 20 with a warning if
+    fewer than 2*k manual publications reach 20 matched pairs.
     """
-    eligible = [aid for aid, st in sorted(manual_pub_stats.items()) if st["n_labeled"] >= 20]
+    eligible = [aid for aid, st in sorted(manual_pub_stats.items()) if st["n_matched"] >= 20]
     if len(eligible) < 2 * num_members:
-        raise ValueError(
-            f"Need at least {2 * num_members} manual publications with >= 20 entries for test/valid, "
-            f"found {len(eligible)}."
+        fallback = [aid for aid, st in sorted(manual_pub_stats.items()) if st["n_labeled"] >= 20]
+        if len(fallback) < 2 * num_members:
+            raise ValueError(
+                f"Need at least {2 * num_members} manual publications with >= 20 matched entries "
+                f"(or >= 20 labeled entries) for test/valid, found {len(eligible)} matched / "
+                f"{len(fallback)} total."
+            )
+        print(
+            f"[SPLIT][WARN] Only {len(eligible)} manual publications have >= 20 matched entries "
+            f"(need {2 * num_members}); falling back to {len(fallback)} publications with "
+            f"n_labeled >= 20."
         )
+        eligible = fallback
 
     by_member: dict[str, list[str]] = defaultdict(list)
     for aid in eligible:

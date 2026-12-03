@@ -53,6 +53,11 @@ def _pub_key(series: pd.Series) -> pd.Series:
     return series.astype(str).str.replace(r"^(\d{4})-(\d{4,5})", r"\1.\2", regex=True)
 
 
+def _normalize_source(series: pd.Series) -> pd.Series:
+    """Unify member 3's 'automatic' with member 2's 'auto'."""
+    return series.replace({"automatic": "auto"})
+
+
 def _slim(df: pd.DataFrame) -> pd.DataFrame:
     """float64 -> float32 (half the memory; nullable parquet columns often come back as float64)."""
     wide = [c for c in df.columns if df[c].dtype == np.float64 and c not in META_COLUMNS]
@@ -222,8 +227,9 @@ def load_splits(path: str | Path) -> dict[str, list[str]]:
                 raise ValueError(f"Split table {path} has no publications for '{name}'")
             splits[name] = pubs
         if LABEL_SOURCE_COLUMN in table.columns:
+            norm_source = _normalize_source(table[LABEL_SOURCE_COLUMN])
             for src_name in ("manual", "auto"):
-                splits[src_name] = table.loc[table[LABEL_SOURCE_COLUMN] == src_name, ENTRY_KEYS[0]].dropna().astype(str).tolist()
+                splits[src_name] = table.loc[norm_source == src_name, ENTRY_KEYS[0]].dropna().astype(str).tolist()
         return splits
 
     splits = json.loads(path.read_text(encoding="utf-8"))
@@ -311,9 +317,11 @@ def attach_partition(df: pd.DataFrame, splits: dict[str, list[str]]) -> pd.DataF
                for _pub in _pub_key(pd.Series(splits.get(name, []), dtype=str))}
         from_split = key.map(src)
         if LABEL_SOURCE_COLUMN in df.columns:
-            df[SOURCE_COLUMN] = df[LABEL_SOURCE_COLUMN].fillna(from_split).fillna("unknown")
+            df[SOURCE_COLUMN] = _normalize_source(df[LABEL_SOURCE_COLUMN]).fillna(from_split).fillna("unknown")
         else:
             df[SOURCE_COLUMN] = from_split.fillna("unknown")
+    else:
+        df[SOURCE_COLUMN] = _normalize_source(df[SOURCE_COLUMN])
     return df.drop(columns=[LABEL_SOURCE_COLUMN], errors="ignore")
 
 
@@ -344,7 +352,7 @@ def expected_labeled_entries(splits: dict[str, list[str]], labels: pd.DataFrame 
                                          "zero_candidates"])
         src_map = {_pub: name for name in ("manual", "auto")
                    for _pub in _pub_key(pd.Series(splits.get(name, []), dtype=str))}
-        sub[SOURCE_COLUMN] = sub[LABEL_SOURCE_COLUMN].fillna(sub["_pub"].map(src_map)).fillna("unknown")
+        sub[SOURCE_COLUMN] = _normalize_source(sub[LABEL_SOURCE_COLUMN]).fillna(sub["_pub"].map(src_map)).fillna("unknown")
         sub["has_truth"] = sub[LABEL_STATUS_COLUMN] == "matched"
         sub["zero_candidates"] = False
         return sub[[*ENTRY_KEYS, "_pub", SOURCE_COLUMN, "has_truth", GROUNDTRUTH_COLUMN,

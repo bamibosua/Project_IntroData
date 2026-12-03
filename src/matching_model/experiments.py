@@ -124,7 +124,7 @@ def _select_top10pct_auto_train_pubs(splits_path, features_path, splits: dict[st
     if sp_path.suffix.lower() in (".parquet", ".csv"):
         tbl = load_table(sp_path)
         if {"arxiv_id", "partition", "label_source", "n_matched", "n_labeled_entries"}.issubset(tbl.columns):
-            sub = tbl[(tbl["partition"] == "train") & (tbl["label_source"] == "auto")].copy()
+            sub = tbl[(tbl["partition"] == "train") & (tbl["label_source"].isin(["auto", "automatic"]))].copy()
             if not sub.empty:
                 sub["_rate"] = sub["n_matched"].astype(float) / sub["n_labeled_entries"].clip(lower=1).astype(float)
                 sub = sub.sort_values(["_rate", "n_matched", "arxiv_id"], ascending=[False, False, True])
@@ -138,7 +138,7 @@ def _select_top10pct_auto_train_pubs(splits_path, features_path, splits: dict[st
             columns=["arxiv_id", "partition", "label_source", "label_status"],
             filters=[("partition", "=", "train")],
         )
-        sub = ei[ei["label_source"] == "auto"]
+        sub = ei[ei["label_source"].isin(["auto", "automatic"])]
         if not sub.empty:
             stats = sub.assign(_m=(sub["label_status"] == "matched").astype(int)).groupby("arxiv_id").agg(
                 n_matched=("_m", "sum"), n_labeled=("_m", "count"),
