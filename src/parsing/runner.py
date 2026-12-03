@@ -2,50 +2,47 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import time
-from datetime import datetime, timezone
 from uuid import uuid4
 
+from .artifacts import (
+    ATOMIC_REPLACE_RETRY_DELAYS,
+    STATUSES,
+    SUMMARY_RETRY_INTERVAL_SECONDS,
+    _code_signature,
+    _fingerprint,
+    _hash_file,
+    _json_bytes,
+    _replace_with_retry,
+    _reuse,
+    _source_manifest,
+    _span,
+    _tex_paths,
+    _utc_now,
+    _validate_record,
+    _within,
+    _write_atomic,
+)
 from .gather import gather_version
 from .models import SCHEMA_VERSION, STAGE, status_reasons_from_diagnostics
 from .outline import build_outline
+from .stats import (
+    VERSION_STATS_COLUMNS,
+    build_version_stat_row,
+    compute_publication_coverage_counts,
+    root_resolution_method,
+    unique_source_file_count,
+    write_version_stats_csv,
+)
 from .telemetry import peak_rss_bytes
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-STATUSES = ("ok", "empty", "partial", "failed")
-ATOMIC_REPLACE_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8, 1.6, 2.0)
-SUMMARY_RETRY_INTERVAL_SECONDS = 30.0
-VERSION_STATS_COLUMNS = (
-    "publication_key",
-    "version",
-    "status",
-    "status_reasons",
-    "root_resolution",
-    "unique_source_files",
-    "file_instances",
-    "heading_count",
-    "body_segment_count",
-    "bibliography_region_count",
-    "merged_characters",
-    "artifact_bytes",
-    "parse_seconds",
-    "reused",
-)
-_ROOT_RESOLUTION_DIAGNOSTICS = (
-    "resolved_root_by_readme",
-    "resolved_root_by_metadata",
-    "filtered_auxiliary_root",
-    "conditional_documentclass",
-)
 
 
 def default_meta_dir(output_dir: Path) -> Path:
@@ -54,104 +51,6 @@ def default_meta_dir(output_dir: Path) -> Path:
     return resolved.parent / "meta" / "parsed_meta"
 
 
-def root_resolution_method(record: dict) -> str:
-    """Classify how the compilation root was determined for a parsed version."""
-    if record.get("status") == "empty":
-        return "none_empty"
-    if record.get("root_file") is None:
-        return "unresolved"
-    diag_codes = {
-        d.get("code")
-        for d in record.get("diagnostics", [])
-        if isinstance(d, dict) and d.get("code")
-    }
-    for code in _ROOT_RESOLUTION_DIAGNOSTICS:
-        if code in diag_codes:
-            return code
-    return "direct"
-
-
-def unique_source_file_count(record: dict) -> int:
-    """Return the number of unique source files in the version's compilation path."""
-    metrics = record.get("metrics") or {}
-    val = metrics.get("unique_source_files")
-    if isinstance(val, int):
-        return val
-    return len({
-        item["source_file"]
-        for item in record.get("compilation_path", [])
-        if isinstance(item, dict) and item.get("source_file")
-    })
-
-
-def build_version_stat_row(
-    publication: str,
-    version: int,
-    record: dict,
-    artifact_bytes: int,
-    reused: bool,
-) -> dict:
-    """Build one flat row for version_stats.csv."""
-    reasons = record.get("status_reasons")
-    if not isinstance(reasons, list):
-        reasons = status_reasons_from_diagnostics(record.get("status", ""), record.get("diagnostics", []))
-    nodes = record.get("nodes", [])
-    smap = record.get("source_map", [])
-    metrics = record.get("metrics") or {}
-    return {
-        "publication_key": publication,
-        "version": int(version),
-        "status": record.get("status", ""),
-        "status_reasons": ";".join(str(r) for r in reasons),
-        "root_resolution": root_resolution_method(record),
-        "unique_source_files": unique_source_file_count(record),
-        "file_instances": len(record.get("compilation_path", [])),
-        "heading_count": sum(1 for n in nodes if n.get("kind") == "heading"),
-        "body_segment_count": len(record.get("body_segments", [])),
-        "bibliography_region_count": len(record.get("bibliography_regions", [])),
-        "merged_characters": smap[-1]["merged_span"][1] if smap else 0,
-        "artifact_bytes": int(artifact_bytes),
-        "parse_seconds": round(float(metrics.get("parse_seconds", 0.0)), 6),
-        "reused": bool(reused),
-    }
-
-
-def compute_publication_coverage_counts(
-    pub_statuses: dict[str, list[str]],
-    no_versions_count: int,
-) -> dict[str, int]:
-    """Aggregate per-publication version coverage categories."""
-    counts = {
-        "all_ok": 0,
-        "partial_or_mixed": 0,
-        "all_empty": 0,
-        "all_failed": 0,
-        "no_versions": int(no_versions_count),
-    }
-    for statuses in pub_statuses.values():
-        if not statuses:
-            continue
-        status_set = set(statuses)
-        if status_set == {"ok"}:
-            counts["all_ok"] += 1
-        elif status_set == {"empty"}:
-            counts["all_empty"] += 1
-        elif status_set == {"failed"}:
-            counts["all_failed"] += 1
-        else:
-            counts["partial_or_mixed"] += 1
-    return counts
-
-
-def write_version_stats_csv(path: Path, rows: list[dict]) -> None:
-    """Atomically write sorted per-version metrics to CSV."""
-    buf = io.StringIO(newline="")
-    writer = csv.DictWriter(buf, fieldnames=VERSION_STATS_COLUMNS, lineterminator="\n")
-    writer.writeheader()
-    for row in sorted(rows, key=lambda r: (str(r["publication_key"]), int(r["version"]))):
-        writer.writerow({col: row.get(col, "") for col in VERSION_STATS_COLUMNS})
-    _write_atomic(path, buf.getvalue().encode("utf-8"))
-
 
 def configure_console() -> None:
     """Make CLI paths/diagnostics printable even under legacy Windows code pages."""
@@ -159,214 +58,6 @@ def configure_console() -> None:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _within(path: Path, directory: Path) -> bool:
-    return path == directory or directory in path.parents
-
-
-def _hash_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _code_signature() -> str:
-    digest = hashlib.sha256(str(SCHEMA_VERSION).encode("ascii"))
-    for path in sorted(Path(__file__).parent.glob("*.py")):
-        digest.update(path.name.encode("utf-8") + b"\0")
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
-
-
-def _tex_paths(version_dir: Path) -> set[str]:
-    base = version_dir.resolve()
-    paths = set()
-    for directory, subdirs, files in os.walk(base, followlinks=False):
-        subdirs[:] = sorted(d for d in subdirs if not Path(directory, d).is_symlink())
-        for name in files:
-            if Path(name).suffix.lower() == ".tex":
-                paths.add(Path(directory, name).relative_to(base).as_posix())
-    return paths
-
-
-def _source_manifest(version_dir: Path, dependencies: list[str], *,
-                     tex_paths: set[str] | None = None) -> list[list[str]]:
-    """Hash source candidates and recorded dependencies, never dereference escapes."""
-    base = version_dir.resolve()
-    paths = set(dependencies) | (_tex_paths(version_dir) if tex_paths is None else tex_paths)
-    manifest = []
-    for relative in sorted(paths):
-        candidate = base / relative
-        if Path(relative).is_absolute() or not _within(candidate.resolve(), base):
-            state = "outside_version"
-        else:
-            try:
-                state = _hash_file(candidate)
-            except FileNotFoundError:
-                state = "missing"
-            except OSError as exc:
-                state = f"unreadable:{type(exc).__name__}:{exc.errno}"
-        manifest.append([relative, state])
-    return manifest
-
-
-def _fingerprint(version_dir: Path, dependencies: list[str], code: str, *,
-                 manifest: list[list[str]] | None = None) -> str:
-    payload = {
-        "schema_version": SCHEMA_VERSION,
-        "stage": STAGE,
-        "code": code,
-        "path_base": "root_directory",
-        "sources": _source_manifest(version_dir, dependencies) if manifest is None else manifest,
-    }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
-
-
-def _replace_with_retry(source: str, destination: Path) -> None:
-    """Retry Windows access/sharing failures without changing the destination."""
-    for attempt in range(len(ATOMIC_REPLACE_RETRY_DELAYS) + 1):
-        try:
-            os.replace(source, destination)
-            return
-        except OSError as exc:
-            if (getattr(exc, "winerror", None) not in {5, 32, 33}
-                    or attempt == len(ATOMIC_REPLACE_RETRY_DELAYS)):
-                raise
-            time.sleep(ATOMIC_REPLACE_RETRY_DELAYS[attempt])
-
-
-def _write_atomic(path: Path, payload: bytes) -> None:
-    """Replace one artifact; temporary file lives on the destination filesystem."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        _replace_with_retry(temporary, path)
-    finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            # Preserve the original write/replace error, including its traceback.
-            print(f"Cannot remove temporary file {temporary}: {exc}", file=sys.stderr)
-
-
-def _json_bytes(record: dict) -> bytes:
-    return (json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
-
-
-def _span(value, size: int) -> bool:
-    return (
-        isinstance(value, list) and len(value) == 2
-        and all(type(x) is int for x in value)
-        and 0 <= value[0] <= value[1] <= size
-    )
-
-
-def _validate_record(record: dict, text: str) -> bool:
-    """Check saved structure before accepting a checkpoint as complete."""
-    required_lists = ("nodes", "body_segments", "source_map", "bibliography_regions", "diagnostics", "compilation_path")
-    if not all(isinstance(record.get(key), list) for key in required_lists):
-        return False
-    if not all(isinstance(item, dict) for key in required_lists for item in record[key]):
-        return False
-    if not isinstance(record.get("metrics"), dict):
-        return False
-    if record.get("root_file") is not None and not isinstance(record["root_file"], str):
-        return False
-    for diagnostic in record["diagnostics"]:
-        if (not isinstance(diagnostic.get("code"), str)
-                or not isinstance(diagnostic.get("message"), str)
-                or type(diagnostic.get("affects_completeness")) is not bool):
-            return False
-    size = len(text)
-    nodes = record["nodes"]
-    if record["status"] == "empty":
-        return not text and not nodes and all(not record[k] for k in ("body_segments", "source_map", "bibliography_regions")) and record.get("root_node_id") is None
-    if record["status"] == "ok":
-        if not nodes or nodes[0].get("kind") != "document" or nodes[0].get("parent_id") is not None:
-            return False
-        if record.get("root_node_id") != nodes[0].get("node_id"):
-            return False
-    seen = set()
-    try:
-        for order, node in enumerate(nodes):
-            identity = node["node_id"]
-            if not isinstance(identity, str) or identity in seen or node["order"] != order:
-                return False
-            if node["kind"] not in ("document", "heading") or not _span(node["span"], size):
-                return False
-            if order and (node["kind"] != "heading" or node["parent_id"] not in seen):
-                return False
-            seen.add(identity)
-        last = 0
-        for item in record["source_map"]:
-            start, end = item["merged_span"]
-            if not _span(item["merged_span"], size) or start != last or end <= start:
-                return False
-            origin = item["source_span"]
-            if not _span(origin, sys.maxsize) or origin[1] - origin[0] != end - start:
-                return False
-            last = end
-        if last != size:
-            return False
-        excluded = [n["span"] for n in nodes if n["kind"] == "heading"]
-        previous_region_end = 0
-        for region in record["bibliography_regions"]:
-            region_span = region["span"]
-            if not _span(region_span, size) or region_span[0] < previous_region_end:
-                return False
-            previous_region_end = region_span[1]
-            excluded.append(region_span)
-        last = 0
-        for segment in record["body_segments"]:
-            start, end = segment["span"]
-            if not _span(segment["span"], size) or start < last or segment["parent_id"] not in seen:
-                return False
-            if any(start < hi and lo < end for lo, hi in excluded):
-                return False
-            last = end
-        if record["status"] == "ok" and any(d.get("affects_completeness") for d in record["diagnostics"]):
-            return False
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return False
-    return True
-
-
-def _reuse(version_dir: Path, destination: Path, code: str, publication: str, version: int) -> dict | None:
-    try:
-        record = json.loads((destination / "outline.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError, UnicodeError):
-        return None
-    if not isinstance(record, dict):
-        return None
-    if (record.get("schema_version") != SCHEMA_VERSION or record.get("stage") != STAGE
-            or record.get("publication_key") != publication or record.get("version") != version
-            or record.get("status") not in ("ok", "empty")):
-        return None
-    dependencies = record.get("dependencies")
-    if not isinstance(dependencies, list) or not all(isinstance(d, str) for d in dependencies):
-        return None
-    if record.get("input_fingerprint") != _fingerprint(version_dir, dependencies, code):
-        return None
-    try:
-        raw = (destination / "merged.tex").read_bytes()
-        text = raw.decode("utf-8")
-    except (FileNotFoundError, UnicodeError):
-        return None
-    if hashlib.sha256(raw).hexdigest() != record.get("merged_sha256") or "\r" in text:
-        return None
-    return record if _validate_record(record, text) else None
 
 
 def _publications(input_dir: Path, paper_id: str | None):

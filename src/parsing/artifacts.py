@@ -5,9 +5,229 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import os
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
 
 from .models import SCHEMA_VERSION, STAGE, decode_source_bytes
 from .outline import HEADING_LEVELS
+
+
+STATUSES = ("ok", "empty", "partial", "failed")
+ATOMIC_REPLACE_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8, 1.6, 2.0)
+SUMMARY_RETRY_INTERVAL_SECONDS = 30.0
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _within(path: Path, directory: Path) -> bool:
+    return path == directory or directory in path.parents
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _code_signature() -> str:
+    digest = hashlib.sha256(str(SCHEMA_VERSION).encode("ascii"))
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        digest.update(path.name.encode("utf-8") + b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _tex_paths(version_dir: Path) -> set[str]:
+    base = version_dir.resolve()
+    paths = set()
+    for directory, subdirs, files in os.walk(base, followlinks=False):
+        subdirs[:] = sorted(d for d in subdirs if not Path(directory, d).is_symlink())
+        for name in files:
+            if Path(name).suffix.lower() == ".tex":
+                paths.add(Path(directory, name).relative_to(base).as_posix())
+    return paths
+
+
+def _source_manifest(version_dir: Path, dependencies: list[str], *,
+                     tex_paths: set[str] | None = None) -> list[list[str]]:
+    """Hash source candidates and recorded dependencies, never dereference escapes."""
+    base = version_dir.resolve()
+    paths = set(dependencies) | (_tex_paths(version_dir) if tex_paths is None else tex_paths)
+    manifest = []
+    for relative in sorted(paths):
+        candidate = base / relative
+        if Path(relative).is_absolute() or not _within(candidate.resolve(), base):
+            state = "outside_version"
+        else:
+            try:
+                state = _hash_file(candidate)
+            except FileNotFoundError:
+                state = "missing"
+            except OSError as exc:
+                state = f"unreadable:{type(exc).__name__}:{exc.errno}"
+        manifest.append([relative, state])
+    return manifest
+
+
+def _fingerprint(version_dir: Path, dependencies: list[str], code: str, *,
+                 manifest: list[list[str]] | None = None) -> str:
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "stage": STAGE,
+        "code": code,
+        "path_base": "root_directory",
+        "sources": _source_manifest(version_dir, dependencies) if manifest is None else manifest,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _replace_with_retry(source: str, destination: Path) -> None:
+    """Retry Windows access/sharing failures without changing the destination."""
+    for attempt in range(len(ATOMIC_REPLACE_RETRY_DELAYS) + 1):
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as exc:
+            if (getattr(exc, "winerror", None) not in {5, 32, 33}
+                    or attempt == len(ATOMIC_REPLACE_RETRY_DELAYS)):
+                raise
+            time.sleep(ATOMIC_REPLACE_RETRY_DELAYS[attempt])
+
+
+def _write_atomic(path: Path, payload: bytes) -> None:
+    """Replace one artifact; temporary file lives on the destination filesystem."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _replace_with_retry(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            # Preserve the original write/replace error, including its traceback.
+            print(f"Cannot remove temporary file {temporary}: {exc}", file=sys.stderr)
+
+
+def _json_bytes(record: dict) -> bytes:
+    return (json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+
+
+def _span(value, size: int) -> bool:
+    return (
+        isinstance(value, list) and len(value) == 2
+        and all(type(x) is int for x in value)
+        and 0 <= value[0] <= value[1] <= size
+    )
+
+
+def _validate_record(record: dict, text: str) -> bool:
+    """Check saved structure before accepting a checkpoint as complete."""
+    required_lists = ("nodes", "body_segments", "source_map", "bibliography_regions", "diagnostics", "compilation_path")
+    if not all(isinstance(record.get(key), list) for key in required_lists):
+        return False
+    if not all(isinstance(item, dict) for key in required_lists for item in record[key]):
+        return False
+    if not isinstance(record.get("metrics"), dict):
+        return False
+    if record.get("root_file") is not None and not isinstance(record["root_file"], str):
+        return False
+    for diagnostic in record["diagnostics"]:
+        if (not isinstance(diagnostic.get("code"), str)
+                or not isinstance(diagnostic.get("message"), str)
+                or type(diagnostic.get("affects_completeness")) is not bool):
+            return False
+    size = len(text)
+    nodes = record["nodes"]
+    if record["status"] == "empty":
+        return not text and not nodes and all(not record[k] for k in ("body_segments", "source_map", "bibliography_regions")) and record.get("root_node_id") is None
+    if record["status"] == "ok":
+        if not nodes or nodes[0].get("kind") != "document" or nodes[0].get("parent_id") is not None:
+            return False
+        if record.get("root_node_id") != nodes[0].get("node_id"):
+            return False
+    seen = set()
+    try:
+        for order, node in enumerate(nodes):
+            identity = node["node_id"]
+            if not isinstance(identity, str) or identity in seen or node["order"] != order:
+                return False
+            if node["kind"] not in ("document", "heading") or not _span(node["span"], size):
+                return False
+            if order and (node["kind"] != "heading" or node["parent_id"] not in seen):
+                return False
+            seen.add(identity)
+        last = 0
+        for item in record["source_map"]:
+            start, end = item["merged_span"]
+            if not _span(item["merged_span"], size) or start != last or end <= start:
+                return False
+            origin = item["source_span"]
+            if not _span(origin, sys.maxsize) or origin[1] - origin[0] != end - start:
+                return False
+            last = end
+        if last != size:
+            return False
+        excluded = [n["span"] for n in nodes if n["kind"] == "heading"]
+        previous_region_end = 0
+        for region in record["bibliography_regions"]:
+            region_span = region["span"]
+            if not _span(region_span, size) or region_span[0] < previous_region_end:
+                return False
+            previous_region_end = region_span[1]
+            excluded.append(region_span)
+        last = 0
+        for segment in record["body_segments"]:
+            start, end = segment["span"]
+            if not _span(segment["span"], size) or start < last or segment["parent_id"] not in seen:
+                return False
+            if any(start < hi and lo < end for lo, hi in excluded):
+                return False
+            last = end
+        if record["status"] == "ok" and any(d.get("affects_completeness") for d in record["diagnostics"]):
+            return False
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return True
+
+
+def _reuse(version_dir: Path, destination: Path, code: str, publication: str, version: int) -> dict | None:
+    try:
+        record = json.loads((destination / "outline.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, UnicodeError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    if (record.get("schema_version") != SCHEMA_VERSION or record.get("stage") != STAGE
+            or record.get("publication_key") != publication or record.get("version") != version
+            or record.get("status") not in ("ok", "empty")):
+        return None
+    dependencies = record.get("dependencies")
+    if not isinstance(dependencies, list) or not all(isinstance(d, str) for d in dependencies):
+        return None
+    if record.get("input_fingerprint") != _fingerprint(version_dir, dependencies, code):
+        return None
+    try:
+        raw = (destination / "merged.tex").read_bytes()
+        text = raw.decode("utf-8")
+    except (FileNotFoundError, UnicodeError):
+        return None
+    if hashlib.sha256(raw).hexdigest() != record.get("merged_sha256") or "\r" in text:
+        return None
+    return record if _validate_record(record, text) else None
+
 
 
 def _relative(value) -> bool:
@@ -22,8 +242,6 @@ def load_outline(directory: Path, *, source_dir: Path | None = None) -> tuple[di
     With source_dir, also verify every stored source hash and mapped substring.
     Partial/failed are valid quality statuses, not validation failures.
     """
-    from .runner import STATUSES, _validate_record
-
     directory = Path(directory)
     record = json.loads((directory / "outline.json").read_text(encoding="utf-8"))
     raw = (directory / "merged.tex").read_bytes()
