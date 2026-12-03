@@ -33,9 +33,9 @@ Each run creates a separate data/milestone3/features/run_TIMESTAMP/ directory. U
 
 - `candidate_pairs_clean.parquet`: complete within-publication Cartesian pairs; metadata only.
 - `entry_index.parquet`: one row per selected BibTeX entry, including entries without candidates, label status, ground truth and partition.
-- `features/train_features.parquet`, `features/valid_features.parquet`, `features/test_features.parquet`: three keys, 38 numeric feature columns for experiments, two diagnostic columns, partition, ground truth, label status/source, label. All candidates preserved, including unlabeled rows. Scores use float32, flags use uint8, and year differences use int16. Missing evidence stays null.
+- `features/train_features.parquet`, `features/valid_features.parquet`, `features/test_features.parquet`: three keys, 39 numeric feature columns for experiments, two diagnostic columns, partition, ground truth, label status/source, label. All candidates preserved, including unlabeled rows. Scores use float32, flags use uint8, and year differences use int16. Missing evidence stays null.
 - `feature.parquet` is a readable snapshot of the latest completed feature batch while the run is active. It becomes the full combined table after feature generation. If an editor locks the preview during the final update, the complete table is saved as `feature_complete.parquet`.
-- The Parquet schema stores the feature sets E1–E6. The model defaults to E6 with 26 columns. See [the evaluation report](../evaluate.md) for the new feature definitions and results.
+- The Parquet schema stores the feature sets E1–E7. The model defaults to E6 with 26 columns. See [the evaluation report](../evaluate.md) for the new feature definitions and results.
 - `pipeline_statistics.json`: candidate totals, label counts, split sizes, entry counts.
 - `analysis/`: training-only class distribution, coverage by class, ROC-AUC, combined AUC/coverage plots, null and zero counts, class means, manual correlation, and the initials mismatch audit. Manual and automatic labels analyzed separately. AUC not computed for flags without a clear direction or features without both classes.
 
@@ -88,6 +88,7 @@ Do not drop unlabeled rows from predictions. Do not use groundtruth_arxiv_id, la
 | author_initials_jaccard | compatible surname groups / union count | related to surname Jaccard |
 | arxiv_id_match | unique extracted ID equals reference ID | extraction may fail; no signal for ordinary DOI |
 | doi_match_ref_arxiv | arXiv ID encoded in BibTeX DOI equals candidate ID | no DOI-DOI comparison; overlaps with arxiv_id_match |
+| eprint_arxiv_id_match | arXiv ID from the BibTeX eprint equals the candidate ID | null without usable arXiv evidence; used in E7 |
 | bib_arxiv_id_ambiguous | multiple conflicting IDs from identifier fields | entry-level diagnostic, not direct ranking signal |
 | year_abs_diff | absolute BibTeX year minus reference date year (ID fallback) | preprint/publication dates differ |
 | year_signed_diff | signed year difference | no universal monotone direction |

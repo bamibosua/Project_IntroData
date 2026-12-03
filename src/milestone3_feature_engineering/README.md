@@ -28,11 +28,11 @@ Pipeline in `[DONE]` và tạo file `COMPLETE` khi chạy xong. Mặc định, k
 - `candidate_pairs_clean.parquet` chứa các cặp ứng viên. `entry_index.parquet` ghi danh sách mục BibTeX và số ứng viên của từng mục.
 - Ba bảng feature và nhãn để chạy model nằm ở `features/train_features.parquet`, `features/valid_features.parquet` và `features/test_features.parquet`.
 - `feature.parquet` là bản xem nhanh của lô feature vừa tính xong (gồm cả thông tin split và nhãn, luôn giữ trọn nhóm ứng viên của từng mục). Mở lại file để thấy lô mới. Khi bước tính feature kết thúc, file gộp chứa tất cả cặp đã xử lý.
-- Model mặc định dùng 26 cột E6 từ schema Parquet. File giữ thêm các cột dùng cho E1–E5. `pipeline_statistics.json` và `analysis/` chứa thống kê.
+- Model mặc định dùng 26 cột E6 từ schema Parquet. File giữ thêm các cột dùng cho E1–E5 và cột eprint dùng cho E7 (27 cột). `pipeline_statistics.json` và `analysis/` chứa thống kê.
 
 Xem thêm [hướng dẫn bàn giao cho người thứ 4](feature_engineering/README_FEATURE_ENGINEERING.md#handover-to-person-4).
 
-Bộ cột mặc định và kết quả đo mới nằm trong [evaluate.md](evaluate.md). Các bảng dưới đây mô tả 31 feature gốc của E1.
+Bộ cột mặc định và cách đánh giá nằm trong [evaluate.md](evaluate.md). Các bảng dưới đây mô tả 31 feature gốc của E1 và feature định danh eprint của E7.
 
 ## 1. Tiêu đề
 
@@ -72,6 +72,7 @@ Các phép so sánh dùng tiêu đề đã chuẩn hóa. Mỗi dòng dưới đ�
 | --- | --- | --- | --- |
 | `arxiv_id_match` | So ID duy nhất tìm được từ metadata BibTeX với ID ứng viên sau chuẩn hóa. | `1` nếu trùng, `0` nếu hai ID hợp lệ khác nhau, `null` nếu thiếu ID hợp lệ ở một phía. | Tín hiệu mạnh khi ID nguồn đáng tin. Mục BibTeX có nhiều ID mâu thuẫn sẽ thiếu giá trị so sánh này. |
 | `doi_match_ref_arxiv` | Lấy ID từ `bib_doi` dạng `10.48550/arXiv.…` và so với `ref_arxiv_id`. | `1` nếu trùng, `0` nếu hai ID hợp lệ khác nhau, `null` nếu thiếu ID để so. | Dùng được khi bảng reference chỉ có arXiv ID. Phép so sánh dựa riêng vào ID đọc từ DOI. |
+| `eprint_arxiv_id_match` | Lấy arXiv ID từ `bib_eprint` rồi so với `ref_arxiv_id`. Dùng `bib_archiveprefix = arXiv` hoặc ID có dấu hiệu arXiv rõ ràng trong chính eprint. | `1` nếu trùng, `0` nếu hai ID hợp lệ khác nhau, `null` nếu thiếu ID hợp lệ để so. | Dùng trong E7. Vẫn có điểm riêng khi các nguồn định danh mâu thuẫn. |
 | `bib_arxiv_id_ambiguous` | Kiểm tra có nhiều arXiv ID khác nhau trong metadata BibTeX. | 1 nếu có nhiều ID, 0 ở các trường hợp còn lại. | Cờ rà xung đột. Khi có xung đột, arxiv_id_match nhận null. |
 | `year_abs_diff` | Hiệu tuyệt đối giữa năm của mục BibTeX và năm của reference ứng viên. | Số nguyên từ `0` trở lên. `null` nếu thiếu năm ở một phía. | Năm gần nhau hỗ trợ matching. Bản preprint và bản xuất bản có thể khác năm. |
 | `year_signed_diff` | Năm BibTeX trừ năm ứng viên. | Số nguyên có dấu hoặc null nếu thiếu năm. | Cho biết hướng chênh lệch. |
@@ -80,6 +81,21 @@ Các phép so sánh dùng tiêu đề đã chuẩn hóa. Mỗi dòng dưới đ�
 | `ref_year_conflict` | So năm trong ngày nộp với năm đọc từ ID ứng viên. | 1 nếu khác, 0 nếu giống, null nếu thiếu một nguồn. | Cờ để rà độ nhất quán của năm. |
 | `bib_year_from_doi` | Cho biết năm BibTeX được bổ sung từ arXiv DOI. | `1` khi năm gốc thiếu và dùng năm suy từ DOI. `0` ở các trường hợp còn lại. | Giúp model nhận biết nguồn của năm đang dùng để so sánh. |
 | `ref_year_from_arxiv` | Cho biết năm của ứng viên được lấy từ arXiv ID. | `1` nếu dùng năm từ ID. `0` nếu dùng ngày nộp hoặc chưa xác định được năm. | Dùng cùng `years_available` để phân biệt năm có sẵn với trường hợp thiếu năm. |
+
+### Đánh giá ba feature định danh
+
+Chạy với `bibtex_clean.parquet` có cả `eprint` và `archiveprefix`. Nếu đang dùng bản Parquet cũ, xuất lại theo
+[hướng dẫn cleaning](../m3_cleaning/README.txt) và dùng bộ nhãn tương ứng với dữ liệu sạch.
+
+```powershell
+python -X utf8 .\src\milestone3_feature_engineering\main.py
+python -X utf8 -m src.matching_model.tuning identifier-ablation --model hgb
+```
+
+Trong `analysis/` của lượt feature, `identifier_coverage.csv` ghi độ phủ, số cặp null/0 và ROC-AUC.
+`identifier_spearman.csv` ghi tương quan từng cặp feature cùng số dòng dùng để tính. Hai bảng dùng nhãn train
+và tách thủ công với tự động. Điểm mô hình nằm trong `data/milestone3/predictions/tuning/identifier_ablation.csv`.
+Xem [cách đọc ablation](evaluate.md#6-ablation-cho-ba-feature-định-danh).
 
 ## 4. Gợi ý từ citation key
 
@@ -162,9 +178,9 @@ Each run creates a separate data/milestone3/features/run_TIMESTAMP/ directory. U
 
 - `candidate_pairs_clean.parquet`: complete within-publication Cartesian pairs; metadata only.
 - `entry_index.parquet`: one row per selected BibTeX entry, including entries without candidates, label status, ground truth and partition.
-- `features/train_features.parquet`, `features/valid_features.parquet`, `features/test_features.parquet`: three keys, 38 numeric feature columns for experiments, two diagnostic columns, partition, ground truth, label status/source, label. All candidates preserved, including unlabeled rows. Scores use float32, flags use uint8, and year differences use int16. Missing evidence stays null.
+- `features/train_features.parquet`, `features/valid_features.parquet`, `features/test_features.parquet`: three keys, 39 numeric feature columns for experiments, two diagnostic columns, partition, ground truth, label status/source, label. All candidates preserved, including unlabeled rows. Scores use float32, flags use uint8, and year differences use int16. Missing evidence stays null.
 - `feature.parquet` is a readable snapshot of the latest completed feature batch while the run is active. It becomes the full combined table after feature generation. If an editor locks the preview during the final update, the complete table is saved as `feature_complete.parquet`.
-- The Parquet schema stores the feature sets E1–E6. The model defaults to E6 with 26 columns. See [the evaluation report](../evaluate.md) for the new feature definitions and results.
+- The Parquet schema stores the feature sets E1–E7. The model defaults to E6 with 26 columns. See [the evaluation report](evaluate.md) for the new feature definitions and results.
 - `pipeline_statistics.json`: candidate totals, label counts, split sizes, entry counts.
 - `analysis/`: training-only class distribution, coverage by class, ROC-AUC, combined AUC/coverage plots, null and zero counts, class means, manual correlation, and the initials mismatch audit. Manual and automatic labels analyzed separately. AUC not computed for flags without a clear direction or features without both classes.
 
@@ -217,6 +233,7 @@ Do not drop unlabeled rows from predictions. Do not use groundtruth_arxiv_id, la
 | author_initials_jaccard | compatible surname groups / union count | related to surname Jaccard |
 | arxiv_id_match | unique extracted ID equals reference ID | extraction may fail; no signal for ordinary DOI |
 | doi_match_ref_arxiv | arXiv ID encoded in BibTeX DOI equals candidate ID | no DOI-DOI comparison; overlaps with arxiv_id_match |
+| eprint_arxiv_id_match | arXiv ID from the BibTeX eprint equals the candidate ID | null without usable arXiv evidence; used in E7 |
 | bib_arxiv_id_ambiguous | multiple conflicting IDs from identifier fields | entry-level diagnostic, not direct ranking signal |
 | year_abs_diff | absolute BibTeX year minus reference date year (ID fallback) | preprint/publication dates differ |
 | year_signed_diff | signed year difference | no universal monotone direction |

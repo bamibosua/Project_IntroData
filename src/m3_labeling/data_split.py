@@ -41,14 +41,14 @@ def _select_manual_eval_pubs(
 ) -> tuple[set[str], set[str]]:
     """Select k manual publications for test and k for valid, balanced across member ranges.
 
-    Publications with fewer than 20 clean entries are kept in train so every test/valid
-    manual publication satisfies Q >= 20.
+    Publications with fewer than 20 matched pairs are kept in train so every test/valid
+    manual publication satisfies Q >= 20 under the matched-only definition.
     """
-    eligible = [aid for aid, st in sorted(manual_pub_stats.items()) if st["n_labeled"] >= 20]
+    eligible = [aid for aid, st in sorted(manual_pub_stats.items()) if st["n_matched"] >= 20]
     if len(eligible) < 2 * num_members:
         raise ValueError(
-            f"Need at least {2 * num_members} manual publications with >= 20 entries for test/valid, "
-            f"found {len(eligible)}."
+            f"Need at least {2 * num_members} manual publications with >= 20 matched entries "
+            f"for test/valid, found {len(eligible)}."
         )
 
     by_member: dict[str, list[str]] = defaultdict(list)

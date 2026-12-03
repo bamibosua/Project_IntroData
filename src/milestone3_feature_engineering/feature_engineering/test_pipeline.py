@@ -14,9 +14,9 @@ try:
 except ImportError:
     feature_columns = None
     load_feature_data = None
-from .build_features import FEATURE_COLUMNS, FEATURE_SETS, normalize_feature_title
+from .build_features import FEATURE_COLUMNS, FEATURE_SETS, compute_features, normalize_feature_title
 from .feature_analysis import analyze
-from .feature_selection import parquet_feature_metadata
+from .feature_selection import EPRINT_ARXIV_ID_MATCH, IDENTIFIER_FEATURES, parquet_feature_metadata
 from .relative_features import add_relative_features, complete_entry_batches
 from .tfidf_features import TitleTfidf
 
@@ -71,7 +71,7 @@ class FeatureV2Tests(TestCase):
 
     @skipIf(load_feature_data is None, "load_feature_data not yet merged into matching_model.common")
     def test_feature_set_projection_and_model_replay(self):
-        self.assertEqual([len(names) for names in FEATURE_SETS.values()], [31,15,19,20,25,26])
+        self.assertEqual([len(names) for names in FEATURE_SETS.values()], [31, 15, 19, 20, 25, 26, 27])
         with TemporaryDirectory() as temp:
             run = Path(temp)
             (run / 'features').mkdir()
@@ -90,6 +90,65 @@ class FeatureV2Tests(TestCase):
             original = FEATURE_SETS['E1']
             self.assertEqual(feature_columns(load_feature_data(run, ('valid',), required_features=original)),
                              original)
+
+    def test_identifier_scores_preserve_source_conflict_and_missingness(self):
+        row = {
+            'arxiv_id': '2601.18191', 'citation_key': 'example', 'ref_arxiv_id': 'gr-qc/0001046',
+            'bib_eprint': 'GR-QC/0001046v2', 'bib_archiveprefix': ' arXiv ',
+            'bib_doi': '10.48550/arXiv.gr-qc/0210101',
+        }
+        features = compute_features(row, 'ref_arxiv_id')
+        self.assertIsNone(features['arxiv_id_match'])
+        self.assertEqual(features['bib_arxiv_id_ambiguous'], 1)
+        self.assertEqual(features['doi_match_ref_arxiv'], 0)
+        self.assertEqual(features[EPRINT_ARXIV_ID_MATCH], 1)
+
+        row['ref_arxiv_id'] = 'gr-qc/0210101v3'
+        features = compute_features(row, 'ref_arxiv_id')
+        self.assertEqual(features['doi_match_ref_arxiv'], 1)
+        self.assertEqual(features[EPRINT_ARXIV_ID_MATCH], 0)
+
+        row['ref_arxiv_id'] = '2405.06351'
+        row['bib_doi'] = None
+        for eprint, archive, expected in (
+            ('2405.06351v2', 'arxiv', 1),
+            ('arXiv:2405.06351', None, 1),
+            ('2405.06351', 'HAL', None),
+            ('2405.06351', None, None),
+            ('invalid', 'arXiv', None),
+            (None, 'arXiv', None),
+        ):
+            with self.subTest(eprint=eprint, archive=archive):
+                features = compute_features({**row, 'bib_eprint': eprint, 'bib_archiveprefix': archive},
+                                            'ref_arxiv_id')
+                self.assertEqual(features[EPRINT_ARXIV_ID_MATCH], expected)
+                self.assertEqual(features['arxiv_id_match'], expected)
+                self.assertIsNone(features['doi_match_ref_arxiv'])
+        row['ref_arxiv_id'] = 'bad-candidate'
+        self.assertIsNone(compute_features(row, 'ref_arxiv_id')[EPRINT_ARXIV_ID_MATCH])
+
+    def test_identifier_analysis_counts_coverage_and_pairwise_support(self):
+        combined, doi, eprint = IDENTIFIER_FEATURES
+        data = pd.DataFrame({
+            combined: [1, 0, 1, None], doi: [0, 1, None, None], eprint: [1, 0, None, 0],
+            'label': [1, 0, 1, 0], 'label_source': ['manual'] * 4,
+        })
+        with TemporaryDirectory() as temp:
+            analyze(data, temp)
+            coverage = pd.read_csv(Path(temp) / 'identifier_coverage.csv')
+            row = coverage.loc[coverage.label_source.eq('manual') & coverage.feature.eq(eprint)].iloc[0]
+            self.assertEqual(row.coverage, 0.75)
+            self.assertEqual(row.n_null, 1)
+            self.assertEqual(row.n_zero, 2)
+            correlations = pd.read_csv(Path(temp) / 'identifier_spearman.csv')
+            pair = correlations.loc[correlations.label_source.eq('manual') &
+                                    correlations.feature_a.eq(combined) & correlations.feature_b.eq(eprint)].iloc[0]
+            self.assertEqual(pair.pairs_with_both, 2)
+            self.assertEqual(pair.pairs_only_a, 1)
+            self.assertEqual(pair.pairs_only_b, 1)
+            self.assertAlmostEqual(pair.spearman, 1)
+            automatic = correlations.loc[correlations.label_source.eq('automatic'), 'spearman']
+            self.assertTrue(automatic.isna().all())
 
     def test_coverage_adjustment_keeps_support_visible(self):
         data = pd.DataFrame({'title_similarity_rank': [1.0, None, 3.0, None],

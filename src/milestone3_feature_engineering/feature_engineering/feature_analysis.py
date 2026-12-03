@@ -1,5 +1,6 @@
 """Training-only feature analysis; separate manual from automatic labels."""
 from collections import Counter
+from itertools import combinations
 from pathlib import Path
 import sys
 import numpy as np
@@ -13,7 +14,9 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from src.milestone3_feature_engineering.feature_engineering.build_features import ALL_FEATURE_COLUMNS
-from src.milestone3_feature_engineering.feature_engineering.feature_selection import RELATIVE_COLUMNS, TFIDF_COLUMN
+from src.milestone3_feature_engineering.feature_engineering.feature_selection import (
+    EPRINT_ARXIV_ID_MATCH, IDENTIFIER_FEATURES, RELATIVE_COLUMNS, TFIDF_COLUMN,
+)
 
 LOWER_IS_MATCH={
     'year_abs_diff', 'year_abs_diff_arxiv', 'key_year_abs_diff',
@@ -105,6 +108,30 @@ def analyze_training_file(path, output, automatic_limit=200_000, *, candidates=N
     return result
 
 
+def write_identifier_analysis(frame, summary, output):
+    identifiers = [name for name in IDENTIFIER_FEATURES if name in frame]
+    if len(identifiers) < 2:
+        return
+
+    summary.loc[summary.feature.isin(identifiers)].to_csv(output / 'identifier_coverage.csv', index=False)
+    results = []
+    for source in ('manual', 'automatic'):
+        group = frame.loc[frame.label_source.eq(source) & frame.label.notna(), identifiers]
+        for left, right in combinations(identifiers, 2):
+            left_present, right_present = group[left].notna(), group[right].notna()
+            both = group.loc[left_present & right_present, [left, right]]
+            # [THÊM] Spearman chỉ dùng cặp có điểm ở cả hai feature.
+            rho = both[left].corr(both[right], method='spearman') if both.nunique().min() > 1 else None
+            results.append({
+                'label_source': source, 'feature_a': left, 'feature_b': right,
+                'pairs_analyzed': len(group), 'pairs_with_both': len(both),
+                'pairs_only_a': int((left_present & ~right_present).sum()),
+                'pairs_only_b': int((right_present & ~left_present).sum()),
+                'spearman': rho,
+            })
+    pd.DataFrame(results).to_csv(output / 'identifier_spearman.csv', index=False)
+
+
 def analyze(frame, output, *, class_counts=None):
     if 'partition' in frame and not frame['partition'].eq('train').fillna(False).all():
         raise ValueError('Feature analysis requires train rows only')
@@ -133,6 +160,7 @@ def analyze(frame, output, *, class_counts=None):
     if class_counts is None:
         class_counts = frame.groupby(['label_source','label'],dropna=False).size().rename('pairs').reset_index()
     class_counts.to_csv(output/'class_distribution.csv',index=False)
+    write_identifier_analysis(frame, summary, output)
     manual=frame.loc[frame.label_source.eq('manual') & frame.label.notna()]
     for source in ['manual','automatic']:
         s=summary[summary.label_source.eq(source)].set_index('feature')
@@ -143,7 +171,7 @@ def analyze(frame, output, *, class_counts=None):
             fig,ax=plt.subplots(figsize=(10,9));auc.plot.barh(ax=ax);ax.axvline(.5,linestyle='--');ax.set(xlim=(0,1),xlabel='ROC-AUC (pair level)',title=f'Individual features — train / {source}');fig.tight_layout();fig.savefig(output/f'auc_{source}.png',dpi=160);plt.close(fig)
             fig, ax = plt.subplots(figsize=(9, 6))
             plotted = s.loc[auc.index]
-            new = plotted.index.isin([TFIDF_COLUMN, *RELATIVE_COLUMNS])
+            new = plotted.index.isin([TFIDF_COLUMN, EPRINT_ARXIV_ID_MATCH, *RELATIVE_COLUMNS])
             for mask, label in ((~new, 'Original features'), (new, 'New features')):
                 if mask.any():
                     ax.scatter(plotted.loc[mask, 'coverage'] * 100, plotted.loc[mask, 'auc'], label=label)

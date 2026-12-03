@@ -202,12 +202,13 @@ def consolidate_manual_labels(
 
     pubs_below_20 = {}
     for aid, info in sorted(pub_counts.items()):
-        if info["n_labeled"] < 20:
+        if info["n_matched"] < 20:
             labeled_keys = {r["citation_key"] for r in clean_rows if r["arxiv_id"] == aid}
             available_extra = sorted(bib_keys_by_pub.get(aid, set()) - labeled_keys)
             pubs_below_20[aid] = {
+                "n_matched": info["n_matched"],
                 "n_labeled": info["n_labeled"],
-                "missing_to_reach_20": 20 - info["n_labeled"],
+                "missing_to_reach_20": 20 - info["n_matched"],
                 "available_unlabeled_keys_sample": available_extra[:5],
             }
 
@@ -273,9 +274,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ... ({len(summary['excluded_entries']) - 30} more; see manual_excluded_keys.jsonl)")
     if summary["publications_below_20_clean_entries"]:
         print(
-            "[MANUAL] Warning: publications below 20 clean entries after FK filtering: "
+            "[MANUAL] Warning: publications below 20 matched entries after FK filtering: "
             + ", ".join(
-                f"{aid}(n={info['n_labeled']}, missing={info['missing_to_reach_20']}, "
+                f"{aid}(matched={info['n_matched']}, total={info['n_labeled']}, "
+                f"missing={info['missing_to_reach_20']}, "
                 f"sample_available={info['available_unlabeled_keys_sample']})"
                 for aid, info in summary["publications_below_20_clean_entries"].items()
             )

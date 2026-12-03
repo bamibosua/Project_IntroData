@@ -23,7 +23,10 @@ BÀN GIAO CHO NGƯỜI 2
 Các file dưới đây đều nằm trong thư mục output:
 
 1. bibtex_clean.parquet — các entry cần gán nhãn.
-   Cột: arxiv_id, citation_key, entry_type, title, authors, year, doi, journal, url.
+   Cột: arxiv_id, citation_key, entry_type, title, authors, year, doi, journal, url,
+   eprint, archiveprefix.
+   eprint và archiveprefix được lấy từ BibTeX nguồn và để null nếu thiếu.
+   archiveprefix cho biết hệ thống định danh của eprint, ví dụ arXiv.
    Mỗi entry được định danh bằng (arxiv_id, citation_key).
 
 2. references_clean.parquet — reference candidates của từng publication.

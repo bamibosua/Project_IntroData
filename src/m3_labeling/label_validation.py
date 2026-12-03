@@ -172,31 +172,30 @@ def validate_labels(
     min_auto_10pct_candidates = math.ceil(0.10 * remaining_candidates)
     min_auto_10pct_assigned = math.ceil(0.10 * remaining_assigned)
 
+    total_manual_matched = sum(c["matched"] for c in manual_per_pub.values())
     if len(manual_pubs) < min_manual_pubs:
         errors.append(f"manual publications {len(manual_pubs)} < required {min_manual_pubs}")
-    if len(manual_rows) < min_manual_entries:
-        errors.append(f"manual entries {len(manual_rows)} < required {min_manual_entries}")
+    if total_manual_matched < min_manual_entries:
+        errors.append(
+            f"manual matched entries {total_manual_matched} < required {min_manual_entries} "
+            f"(total rows={len(manual_rows)})"
+        )
 
     manual_below_floor = {
-        aid: counter["total"]
+        aid: counter["matched"]
         for aid, counter in sorted(manual_per_pub.items())
-        if counter["total"] < min_entries_per_manual_pub
+        if counter["matched"] < min_entries_per_manual_pub
     }
     if manual_below_floor:
-        warnings.append(
-            f"{len(manual_below_floor)} manual publications have < {min_entries_per_manual_pub} entries "
-            f"after bibtex_clean FK filtering: {manual_below_floor}"
+        errors.append(
+            f"{len(manual_below_floor)} manual publications have < {min_entries_per_manual_pub} matched entries: "
+            f"{manual_below_floor}"
         )
 
-    if len(auto_pubs) < max(min_auto_pubs_floor, min_auto_10pct_candidates):
+    if len(auto_pubs) < max(min_auto_pubs_floor, min_auto_10pct_assigned):
         errors.append(
             f"auto publications {len(auto_pubs)} < required max({min_auto_pubs_floor}, "
-            f"10% of remaining candidates = {min_auto_10pct_candidates})"
-        )
-    if len(auto_pubs) < min_auto_10pct_assigned:
-        warnings.append(
-            f"auto publications {len(auto_pubs)} < 10% of all {remaining_assigned} remaining assigned pubs "
-            f"({min_auto_10pct_assigned})"
+            f"10% of remaining assigned pubs = {min_auto_10pct_assigned})"
         )
 
     quarantined = load_quarantine_ref_conflicts(cleaning_dir)
@@ -215,11 +214,12 @@ def validate_labels(
         "manual": {
             "n_publications": len(manual_pubs),
             "n_entries": len(manual_rows),
-            "n_matched": sum(c["matched"] for c in manual_per_pub.values()),
+            "n_matched": total_manual_matched,
             "n_no_match": sum(c["no_match"] for c in manual_per_pub.values()),
             "min_entries_in_pub": min((c["total"] for c in manual_per_pub.values()), default=0),
+            "min_matched_in_pub": min((c["matched"] for c in manual_per_pub.values()), default=0),
             "pubs_meeting_floor_20": sum(
-                1 for c in manual_per_pub.values() if c["total"] >= min_entries_per_manual_pub
+                1 for c in manual_per_pub.values() if c["matched"] >= min_entries_per_manual_pub
             ),
             "pubs_below_floor_20": manual_below_floor,
             "required_publications": min_manual_pubs,
@@ -262,7 +262,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"[VALIDATE] valid={report['valid']} errors={len(report['errors'])} "
         f"warnings={len(report['warnings'])} | "
-        f"manual={report['manual']['n_publications']} pubs ({report['manual']['n_entries']} entries) | "
+        f"manual={report['manual']['n_publications']} pubs ({report['manual']['n_entries']} entries, "
+        f"matched={report['manual']['n_matched']}) | "
         f"auto={report['auto']['n_publications']} pubs ({report['auto']['n_entries']:,} entries, "
         f"{report['auto']['pct_of_remaining_assigned']}% of remaining assigned)."
     )
