@@ -25,6 +25,14 @@ from .pipeline import (OK_STATUSES, extract_paper_to_existing_folders, fetch_sin
 from .stats import compute_storage_metrics, print_report, write_summary
 from .utils import files_with_suffix, has_inline_bibitem, peak_memory_mb
 
+try:
+    if __package__ and __package__.startswith("src."):
+        from .. import m1_benchmark as benchmark
+    else:
+        import m1_benchmark as benchmark
+except ImportError:
+    benchmark = None
+
 logger = logging.getLogger(__name__)
 
 
@@ -160,10 +168,17 @@ def _engine(source, *, mode: str, total: int, output_dir, workers: int, delay: f
                          dt_start=dt_start, dt_end=dt_now, run_state=run_state)
         return summary
 
+    def report_download(aid: str) -> None:
+        if mode == "stream" and benchmark is not None:
+            benchmark.event(aid, "download", all_status[aid]["version_downloads"])
+
     def finish_paper(aid: str, status: str, res: dict | None = None) -> None:
         nonlocal completed
         done_ids.add(aid)
         completed += 1
+        if res is None and mode == "stream" and benchmark is not None:
+            benchmark.event(aid, "cached_download")
+        report_download(aid)
         if res is not None:
             n = res["ver_count"]
             if mode == "corpus":
@@ -261,7 +276,8 @@ def _engine(source, *, mode: str, total: int, output_dir, workers: int, delay: f
                     collect()
                 if not stopped() and not skip_audit:
                     run_audit(list(items.items()), papers_dir, all_status, client, net_pool,
-                              stop_event=stop, checkpoint=lambda: flush("in_progress"))
+                              stop_event=stop, checkpoint=lambda: flush("in_progress"),
+                              on_recovery=report_download)
             except BaseException as exc:  # Ctrl+C / SIGTERM or any unexpected failure: never lose finished work
                 stop.set()  # in-flight downloads abort quickly instead of finishing their retries
                 interrupted = isinstance(exc, KeyboardInterrupt)

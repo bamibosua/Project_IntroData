@@ -59,7 +59,8 @@ def _recover_one(aid: str, v_tag: str, p_dir: Path, fut, total: int, all_status:
 
 
 def recover_missing_versions(missing, all_status: dict, client: FastArxivClient, net_pool: ThreadPoolExecutor,
-                             *, stop_event=None, checkpoint: Callable[[], None] | None = None) -> bool:
+                             *, stop_event=None, checkpoint: Callable[[], None] | None = None,
+                             on_recovery: Callable[[str], None] | None = None) -> bool:
     """Re-fetch missing versions in parallel batches. Returns False when stopped or the fuse tripped."""
     consecutive_failures = 0
     for start in range(0, len(missing), RECOVERY_BATCH):
@@ -72,6 +73,8 @@ def recover_missing_versions(missing, all_status: dict, client: FastArxivClient,
         for aid, v_tag, p_dir, fut in futures:
             logger.info('[DOWNLOAD] Recovering %s%s.', aid, v_tag)
             ok = _recover_one(aid, v_tag, p_dir, fut, len(missing), all_status)
+            if on_recovery is not None:
+                on_recovery(aid)
             consecutive_failures = 0 if ok else consecutive_failures + 1
         if checkpoint is not None:
             checkpoint()  # keep recovered work if the process dies in a later batch
@@ -83,7 +86,8 @@ def recover_missing_versions(missing, all_status: dict, client: FastArxivClient,
 
 
 def run_audit(items, papers_dir: Path, all_status: dict, client: FastArxivClient, net_pool: ThreadPoolExecutor,
-              *, stop_event=None, checkpoint: Callable[[], None] | None = None) -> None:
+              *, stop_event=None, checkpoint: Callable[[], None] | None = None,
+              on_recovery: Callable[[str], None] | None = None) -> None:
     logger.info('[DOWNLOAD] Auditing versions.')
     missing = find_missing_versions(items, papers_dir, all_status)
     if not missing:
@@ -91,5 +95,5 @@ def run_audit(items, papers_dir: Path, all_status: dict, client: FastArxivClient
         return
     logger.info('[DOWNLOAD] Audit: recovering %d missing versions.', len(missing))
     finished = recover_missing_versions(missing, all_status, client, net_pool,
-                                        stop_event=stop_event, checkpoint=checkpoint)
+                                        stop_event=stop_event, checkpoint=checkpoint, on_recovery=on_recovery)
     logger.info('[DOWNLOAD] Audit done.' if finished else '[DOWNLOAD] Audit incomplete.')
