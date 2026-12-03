@@ -16,8 +16,8 @@ from pathlib import Path
 import random
 import time
 
-import numpy as np
 import pandas as pd
+from sklearn.metrics import log_loss
 
 try:
     from src.m3_paths import DEFAULT_PATHS, PREDICTIONS_DIR
@@ -34,7 +34,6 @@ METRIC = f"MRR@{TOP_K}"
 
 PARAM_GRIDS: dict[str, dict[str, list]] = {
     "logreg": {"C": [0.01, 0.1, 1, 10, 100]},
-    "rf": {"max_depth": [None, 6, 10, 16], "min_samples_leaf": [1, 3, 5], "max_features": ["sqrt", 0.5]},
     "hgb": {"learning_rate": [0.03, 0.05, 0.1, 0.2], "max_iter": [100, 200, 400],
             "max_leaf_nodes": [15, 31, 63], "l2_regularization": [0.0, 0.1, 1.0]},
     "lgbm": {"n_estimators": [200, 400, 800], "learning_rate": [0.03, 0.05, 0.1], "num_leaves": [15, 31, 63],
@@ -44,12 +43,6 @@ PARAM_GRIDS: dict[str, dict[str, list]] = {
 }
 PARAM_GRIDS["lgbm_ranker"] = PARAM_GRIDS["lgbm"]
 PARAM_GRIDS["xgb_ranker"] = PARAM_GRIDS["xgb"]
-
-
-def _binary_logloss(y_true: np.ndarray, probs: np.ndarray) -> float:
-    p = np.clip(probs.astype(np.float64), 1e-7, 1.0 - 1e-7)
-    y = y_true.astype(np.float64)
-    return float(-np.mean(y * np.log(p) + (1.0 - y) * np.log(1.0 - p)))
 
 
 def _rank_key(report: dict) -> tuple[float, float, float]:
@@ -68,7 +61,9 @@ def score_valid(df: pd.DataFrame, features: list[str], model: str, params: dict 
     valid = sorted_for_groups(labeled(df[df["partition"] == "valid"]))
     scores = scorer.score(design_matrix(valid, features))
     report = mrr_report(valid, scores, expected_entries=expected_valid)
-    report["valid_logloss"] = None if scorer.is_ranker else round(_binary_logloss(valid["label"].to_numpy(), scores), 6)
+    report["valid_logloss"] = None if scorer.is_ranker else round(
+        float(log_loss(valid["label"].to_numpy(), scores, labels=[0, 1])), 6
+    )
     report["fit_seconds"] = round(fit_seconds, 2)
     return report
 

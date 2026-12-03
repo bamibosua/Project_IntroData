@@ -486,13 +486,6 @@ class Scorer:
             from sklearn.preprocessing import StandardScaler
             return make_pipeline(SimpleImputer(strategy="median", keep_empty_features=True), StandardScaler(),
                                  LogisticRegression(max_iter=1000, class_weight="balanced", random_state=seed, **p))
-        if name == "rf":
-            from sklearn.ensemble import RandomForestClassifier
-            from sklearn.impute import SimpleImputer
-            from sklearn.pipeline import make_pipeline
-            return make_pipeline(SimpleImputer(strategy="median", keep_empty_features=True),
-                                 RandomForestClassifier(n_estimators=300, n_jobs=-1, class_weight="balanced_subsample",
-                                                        random_state=seed, **p))
         if name == "hgb":  # sklearn gradient boosting: native NaN splits, no extra dependency, strong default
             from sklearn.ensemble import HistGradientBoostingClassifier
             return HistGradientBoostingClassifier(random_state=seed, **p)
@@ -533,7 +526,7 @@ class Scorer:
         return self.model.predict_proba(X)[:, 1]
 
 
-MODEL_NAMES = ("logreg", "rf", "hgb", "lgbm", "lgbm_ranker", "xgb", "xgb_ranker")
+MODEL_NAMES = ("logreg", "hgb", "lgbm", "lgbm_ranker", "xgb", "xgb_ranker")
 
 
 def available_models() -> list[str]:
