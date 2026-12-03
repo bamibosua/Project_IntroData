@@ -2,6 +2,7 @@
 
     python -m src.matching_model.tuning compare [--features run_...] [--feature-set E6]
     python -m src.matching_model.tuning tune    [--features run_...] --model hgb --trials 30
+    python -m src.matching_model.tuning identifier-ablation [--features run_...] --model hgb
 
 `compare` fits every installed model with default parameters on `train` and scores it on `valid`.
 `tune` random-searches the parameter grid of one model and writes the best parameters to JSON.
@@ -21,8 +22,14 @@ from sklearn.metrics import log_loss
 
 try:
     from src.m3_paths import DEFAULT_PATHS, PREDICTIONS_DIR
+    from src.milestone3_feature_engineering.feature_engineering.feature_selection import (
+        EPRINT_ARXIV_ID_MATCH, EPRINT_FEATURE_SET, IDENTIFIER_FEATURES,
+    )
 except ImportError:
     from m3_paths import DEFAULT_PATHS, PREDICTIONS_DIR
+    from milestone3_feature_engineering.feature_engineering.feature_selection import (
+        EPRINT_ARXIV_ID_MATCH, EPRINT_FEATURE_SET, IDENTIFIER_FEATURES,
+    )
 
 from .common import (DEFAULT_FEATURE_SET, FEATURE_SET_CHOICES, MODEL_NAMES, TOP_K, append_experiment_log,
                      available_models, check_coverage, design_matrix, feature_columns, fit_on_partition, labeled,
@@ -174,20 +181,81 @@ def tune(features_path, splits_path, model: str, trials: int = 30, out_dir=PREDI
     return result
 
 
+def identifier_ablation(features_path, splits_path, model: str = "hgb", params: dict | None = None,
+                        out_dir=PREDICTIONS_DIR / "tuning", seed: int = 42, labels_path=None,
+                        max_auto_train: int | None = MAX_AUTO_TRAIN_PUBS, strict: bool = False,
+                        run_name: str = "") -> pd.DataFrame:
+    """Fit four identifier configurations on the same candidates, labels and split."""
+    splits = load_splits(splits_path)
+    labels = load_labels(labels_path) if labels_path else None
+    df = load_dataset(features_path, splits_path, labels_path, ("train", "valid"), max_auto_train, seed,
+                      feature_set=EPRINT_FEATURE_SET)
+    expected_valid = check_coverage(df, splits, labels, "valid", strict=strict, features_path=features_path)
+    features = feature_columns(df)
+    missing = set(IDENTIFIER_FEATURES).difference(features)
+    if missing:
+        raise ValueError(f"Missing identifier columns for ablation: {sorted(missing)}")
+    supported = df.loc[df["label"].notna() & df[EPRINT_ARXIV_ID_MATCH].notna(), "partition"].value_counts()
+    unsupported = [partition for partition in ("train", "valid") if not supported.get(partition, 0)]
+    if unsupported:
+        raise ValueError(
+            f"No labeled candidate pair with usable eprint in {', '.join(unsupported)}. "
+            "Check the cleaned BibTeX eprint/archives and the feature run; "
+            "increase --max-auto-pubs if sampling excluded supported train publications."
+        )
+
+    # [THÊM] Giữ các feature khác và cùng một mẫu khi bật/tắt riêng DOI và eprint.
+    combined, doi, eprint = IDENTIFIER_FEATURES
+    configurations = (
+        ("combined_only", (combined,)),
+        ("combined_doi", (combined, doi)),
+        ("combined_eprint", (combined, eprint)),
+        ("all_three", IDENTIFIER_FEATURES),
+    )
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for name, identifiers in configurations:
+        excluded = [feature for feature in IDENTIFIER_FEATURES if feature not in identifiers]
+        selected = [feature for feature in features if feature not in excluded]
+        report = score_valid(df, selected, model, params, seed, expected_valid)
+        record = {
+            "configuration": name, "model": model, "feature_set": EPRINT_FEATURE_SET, "seed": seed,
+            "n_features": len(selected), "identifiers": ", ".join(identifiers),
+            "train_pairs_with_eprint": int(supported["train"]),
+            "valid_pairs_with_eprint": int(supported["valid"]),
+            **report,
+        }
+        rows.append(record)
+        append_experiment_log(out, {
+            "step": "identifier_ablation", "run_name": run_name or f"identifier_ablation_{model}",
+            "partition": "valid", "params": params or {}, "excluded_features": excluded,
+            "max_auto_train": max_auto_train, "features": selected, **record,
+        })
+        print(f"[IDENTIFIER ABLATION] {name:16s} {METRIC}={report[METRIC]} "
+              f"manual={report.get(f'{METRIC}_manual')} hit@1={report.get('hit@1')}")
+    table = pd.DataFrame(rows)
+    path = out / "identifier_ablation.csv"
+    table.to_csv(path, index=False)
+    print(f"[IDENTIFIER ABLATION] Results -> {path}")
+    return table
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Model comparison and hyper-parameter tuning on validation.")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("compare", "tune"):
+    for name in ("compare", "tune", "identifier-ablation"):
         p = sub.add_parser(name)
         add_data_arguments(p)
-        p.add_argument("--feature-set", choices=FEATURE_SET_CHOICES,
-                       help=f"V2 feature set from Parquet metadata (default: {DEFAULT_FEATURE_SET})")
+        if name != "identifier-ablation":
+            p.add_argument("--feature-set", choices=FEATURE_SET_CHOICES,
+                           help=f"V2 feature set from Parquet metadata (default: {DEFAULT_FEATURE_SET})")
+            p.add_argument("--exclude-features", default="", help="comma-separated feature columns to leave out")
         p.add_argument("--max-auto-pubs", type=int, default=MAX_AUTO_TRAIN_PUBS,
                        help="max automatically labeled train publications (all manual ones are kept); 0 = all")
         p.add_argument("--out-dir", default=str(PREDICTIONS_DIR / "tuning"))
         p.add_argument("--run-name", default="", help="label recorded in experiment_log.csv")
         p.add_argument("--seed", type=int, default=42)
-        p.add_argument("--exclude-features", default="", help="comma-separated feature columns to leave out")
         p.add_argument("--strict", action="store_true",
                        help="fail if any valid publication or labeled entry is missing from features")
         if name == "compare":
@@ -196,9 +264,22 @@ def main(argv=None) -> int:
         if name == "tune":
             p.add_argument("--model", required=True, choices=MODEL_NAMES)
             p.add_argument("--trials", type=int, default=30)
+        if name == "identifier-ablation":
+            p.add_argument("--model", default="hgb", choices=MODEL_NAMES)
+            p.add_argument("--params", default="{}", help="JSON of model hyper-parameters shared by all variants")
     args = parser.parse_args(argv)
-    exclude = [c for c in args.exclude_features.split(",") if c]
     features = args.features or DEFAULT_PATHS.feature_run()
+    if args.command == "identifier-ablation":
+        try:
+            params = json.loads(args.params)
+        except json.JSONDecodeError:
+            parser.error("--params must be a valid JSON object")
+        if not isinstance(params, dict):
+            parser.error("--params must be a JSON object")
+        identifier_ablation(features, args.splits, args.model, params, args.out_dir, args.seed,
+                            args.labels, args.max_auto_pubs, args.strict, args.run_name)
+        return 0
+    exclude = [c for c in args.exclude_features.split(",") if c]
     if args.command == "compare":
         models = [m.strip() for m in args.models.split(",") if m.strip()] or None
         compare(features, args.splits, args.out_dir, args.seed, exclude, args.feature_set, args.labels,

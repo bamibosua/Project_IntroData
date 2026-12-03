@@ -2,7 +2,7 @@
 
 Supports both:
 * Member 3's V2 `run_*` directory (containing `COMPLETE`, `entry_index.parquet`, and
-  `features/{train,valid,test}_features.parquet` with `m3_feature_sets` metadata E1–E6 and pre-joined `label`), AND
+  `features/{train,valid,test}_features.parquet` with `m3_feature_sets` metadata E1–E7 and pre-joined `label`), AND
 * Standalone feature tables (`.parquet` / `.jsonl` / `.csv`), optionally joined at load time with member 2's
   `--labels` (`labeled_entries.parquet` or `manual_labels.parquet,auto_labels.parquet`).
 """
@@ -24,15 +24,15 @@ from .config import (CAND_COLUMN, ENTRY_KEYS, GROUNDTRUTH_COLUMN, GROUP_COLUMNS,
 
 try:
     from src.milestone3_feature_engineering.feature_engineering.feature_selection import (
-        DEFAULT_FEATURE_SET, FEATURE_SET_METADATA, TFIDF_COLUMN,
+        DEFAULT_FEATURE_SET, EPRINT_FEATURE_SET, FEATURE_SET_METADATA, TFIDF_COLUMN,
     )
 except ImportError:  # invoked with cwd=src/ (`python -m matching_model.*`)
     from milestone3_feature_engineering.feature_engineering.feature_selection import (
-        DEFAULT_FEATURE_SET, FEATURE_SET_METADATA, TFIDF_COLUMN,
+        DEFAULT_FEATURE_SET, EPRINT_FEATURE_SET, FEATURE_SET_METADATA, TFIDF_COLUMN,
     )
 
 PARTITIONS = ("train", "valid", "test")
-FEATURE_SET_CHOICES = tuple(f"E{i}" for i in range(1, 7))
+FEATURE_SET_CHOICES = (*(f"E{i}" for i in range(1, 7)), EPRINT_FEATURE_SET)
 
 # --------------------------------------------------------------------------------------------- data
 
@@ -95,7 +95,7 @@ def save_table(df: pd.DataFrame, path: str | Path) -> None:
 
 
 def _parquet_feature_columns(path: Path, feature_set, required_features, legacy_names=None):
-    """Resolve feature columns from Parquet `m3_feature_sets` metadata (E1–E6, default E6) or explicit list."""
+    """Resolve feature columns from Parquet `m3_feature_sets` metadata (E1–E7, default E6) or explicit list."""
     from pyarrow import parquet, types
 
     schema = parquet.read_schema(path)
@@ -111,6 +111,11 @@ def _parquet_feature_columns(path: Path, feature_set, required_features, legacy_
         sets = json.loads(raw_sets)
         selected = feature_set or DEFAULT_FEATURE_SET
         if selected not in sets:
+            if selected == EPRINT_FEATURE_SET:
+                raise ValueError(
+                    f"Feature set {selected} is missing in {path}. "
+                    "Regenerate features from cleaned BibTeX with eprint and archiveprefix."
+                )
             raise ValueError(f"Unknown feature set {selected} in {path}")
         names = sets[selected]
     else:
@@ -138,7 +143,7 @@ def _resolve_features_dir(run_path: Path) -> tuple[Path, list[str] | None]:
 
 def load_feature_data(path: str | Path, partitions=PARTITIONS,
                       *, feature_set=None, required_features=None, pubs=None) -> pd.DataFrame:
-    """Load one V2 feature experiment (E1–E6, default E6) or the exact columns of a previously fitted model.
+    """Load one V2 feature experiment (E1–E7, default E6) or the exact columns of a previously fitted model.
 
     Accepts a completed member 3 `run_*` directory OR a single `.parquet` / `.csv` / `.jsonl` table.
     """
