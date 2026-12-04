@@ -16,7 +16,6 @@ Trains and evaluates classic tabular machine learning rankers to match each BibT
 | `evaluate.py` | Evaluates a trained `matcher.joblib` on one partition (`valid` or `test`) with a single-feature title baseline, error log (`errors_<partition>.csv`), and `MRR@5` permutation importance. |
 | `predict.py` | Batched inference (500 publications/chunk) over all `train` / `valid` / `test` entries from `entry_index.parquet`, outputting `predictions.parquet` with explicit Arrow schema. |
 | `experiments.py` | Supplementary experiments anchored to the final `matcher.joblib`: (1) Missing-field stress matrix, (2) No-match rejection & confidence calibration, and (3) Weak-supervision / auto-label selection strategy. |
-| `export_members.py` | Audits `predictions.parquet` (Arrow schema, non-null keys, uniqueness, per-partition metrics) and splits it into per-member files under `data/milestone3/predictions/by_member/<member>/predictions.parquet`. |
 
 ---
 
@@ -27,7 +26,6 @@ Trains and evaluates classic tabular machine learning rankers to match each BibT
 | `--features` | latest completed `data/milestone3/features/run_*/` | V2 directory with `COMPLETE`, `entry_index.parquet`, and `features/{train,valid,test}_features.parquet` carrying `m3_feature_sets` (`E1`–`E7`, default `E6`) and pre-joined `label`. |
 | `--splits` | `data/milestone3/labels/publication_splits.parquet` | `arxiv_id, partition [, label_source]` or `{train, valid, test}` JSON. |
 | `--labels` | *(optional)* | Only needed when `--features` is a standalone file without a `label` column. |
-| `--ownership` | `data/input/milestone1/id_ownership.csv` | Used by `export_members.py` to split `predictions.parquet` per team member. |
 
 ---
 
@@ -51,9 +49,6 @@ python -m src.m3.matching_model.predict --strict
 
 # 4. Supplementary robustness, no-match rejection, and weak-supervision experiments on TEST
 python -m src.m3.matching_model.experiments --partition test --strict
-
-# 5. Audit predictions.parquet and export per-member Parquet files
-python -m src.m3.matching_model.export_members
 ```
 
 See also the identifier feature study in [../features/evaluate.md](../features/evaluate.md#6-ablation-cho-ba-feature-định-danh) and the Colab execution notebook in [../../pipeline_m3_colab.ipynb](../../pipeline_m3_colab.ipynb).
@@ -64,7 +59,6 @@ See also the identifier feature study in [../features/evaluate.md](../features/e
 
 - **`data/milestone3/models/matcher.joblib`**: Serialized final scorer, feature list, feature set name, tuned hyperparameters, and training metadata.
 - **`data/milestone3/predictions/predictions.parquet`**: Merged submission table for all `train` / `valid` / `test` BibTeX entries (`arxiv_id`, `partition`, `citation_key`, `groundtruth_arxiv_id`, `cand_1..cand_5`).
-- **`data/milestone3/predictions/by_member/<member>/predictions.parquet`**: Per-member splits preserving the exact Arrow schema (`partition` as `dictionary<int8, string>`).
 - **`data/milestone3/predictions/tuning/`**: `full_grid_model_x_fset.csv`, `best_selection.json`, `model_comparison.csv`, `feature_ablation_<model>.csv`, `identifier_ablation.csv`, `best_params_<model>.json`, `experiment_log.csv`.
 - **`data/milestone3/predictions/evaluation/`**: `mrr_valid.json`, `mrr_test.json`, `errors_valid.csv`, `errors_test.csv`, `feature_importance_valid.csv`, `feature_importance_test.csv`, `experiment_log.csv`.
 - **`data/milestone3/predictions/extra/`**: `missing_field_stress_test.csv`, `nomatch_rejection_test.csv`, `auto_selection_study_test.csv`, `extra_experiments_test.json`.
