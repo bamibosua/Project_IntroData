@@ -51,7 +51,7 @@ python -m src.m3.matching_model.predict --strict
 python -m src.m3.matching_model.experiments --partition test --strict
 ```
 
-See also the Stage 3 feature evaluation notes in [`../features/evaluate.md`](../features/evaluate.md) and the Colab notebook in [`../../pipeline_m3_colab.ipynb`](../../pipeline_m3_colab.ipynb).
+See also the Stage 3 feature documentation in [`../features/README.md`](../features/README.md) and the Colab notebook in [`../../pipeline_m3_colab.ipynb`](../../pipeline_m3_colab.ipynb).
 
 ---
 
