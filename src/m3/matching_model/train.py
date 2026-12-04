@@ -17,13 +17,14 @@ import time
 import joblib
 
 try:
-    from src.m3.paths import DEFAULT_PATHS, MODEL_PATH, SPLITS_PATH
+    from src.m3.paths import DEFAULT_PATHS, MODEL_PATH, PREDICTIONS_DIR, SPLITS_PATH
 except ImportError:
-    from m3.paths import DEFAULT_PATHS, MODEL_PATH, SPLITS_PATH
+    from m3.paths import DEFAULT_PATHS, MODEL_PATH, PREDICTIONS_DIR, SPLITS_PATH
 
 from .common import (DEFAULT_FEATURE_SET, FEATURE_SET_CHOICES, MODEL_NAMES, feature_columns, fit_on_partition,
                      labeled, load_dataset)
 from .config import MAX_AUTO_TRAIN_PUBS
+from .grid import load_best_params, load_best_selection
 
 
 def train(features_path, splits_path, model: str = "hgb", params: dict | None = None,
@@ -67,12 +68,17 @@ def add_data_arguments(parser: argparse.ArgumentParser) -> None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Train the reference matching model.")
     add_data_arguments(parser)
-    parser.add_argument("--model", default="hgb", choices=MODEL_NAMES)
-    parser.add_argument("--params", default="{}", help="JSON of model hyper-parameters")
+    parser.add_argument("--model", default="hgb", choices=(*MODEL_NAMES, "auto"),
+                        help="model name, or 'auto' to load best_selection.json from --tuning-dir")
+    parser.add_argument("--params", default="{}",
+                        help="JSON of model hyper-parameters, or 'auto' to load best_params_<model>.json")
     parser.add_argument("--out", default=str(MODEL_PATH))
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--feature-set", choices=FEATURE_SET_CHOICES,
-                        help=f"V2 feature set from Parquet metadata (default: {DEFAULT_FEATURE_SET})")
+    parser.add_argument("--feature-set", choices=(*FEATURE_SET_CHOICES, "auto"),
+                        help=f"V2 feature set from Parquet metadata (default: {DEFAULT_FEATURE_SET}), "
+                             "or 'auto' to load best_selection.json from --tuning-dir")
+    parser.add_argument("--tuning-dir", default=str(PREDICTIONS_DIR / "tuning"),
+                        help="directory with best_selection.json / best_params_<model>.json for 'auto' options")
     parser.add_argument("--max-auto-pubs", type=int, default=MAX_AUTO_TRAIN_PUBS,
                         help="max automatically labeled train publications (all manual ones are kept); 0 = all")
     parser.add_argument("--exclude-features", default="",
@@ -80,8 +86,36 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     exclude = [c for c in args.exclude_features.split(",") if c]
     features = args.features or DEFAULT_PATHS.feature_run()
-    train(features, args.splits, args.model, json.loads(args.params), args.out, args.seed, exclude,
-          args.feature_set, args.labels, args.max_auto_pubs)
+
+    model = args.model
+    feature_set = args.feature_set
+    auto_used = False
+    if model == "auto" or feature_set == "auto":
+        best_model, best_fset = load_best_selection(args.tuning_dir)
+        if model == "auto":
+            model = best_model
+        if feature_set == "auto":
+            feature_set = best_fset
+        auto_used = True
+    if args.params.strip().lower() == "auto":
+        params = load_best_params(model, args.tuning_dir)
+        auto_used = True
+    else:
+        try:
+            params = json.loads(args.params)
+        except json.JSONDecodeError:
+            parser.error("--params must be a valid JSON object (or 'auto')")
+        if not isinstance(params, dict):
+            parser.error("--params must be a JSON object")
+    if auto_used:
+        print(
+            f"[AUTO] Resolved from {args.tuning_dir}: model={model}, "
+            f"feature_set={feature_set or DEFAULT_FEATURE_SET}, params={params}",
+            flush=True,
+        )
+
+    train(features, args.splits, model, params, args.out, args.seed, exclude,
+          feature_set, args.labels, args.max_auto_pubs)
     return 0
 
 

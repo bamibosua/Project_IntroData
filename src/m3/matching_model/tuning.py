@@ -35,6 +35,7 @@ from .common import (DEFAULT_FEATURE_SET, FEATURE_SET_CHOICES, MODEL_NAMES, TOP_
                      available_models, check_coverage, design_matrix, feature_columns, fit_on_partition, labeled,
                      load_dataset, load_labels, load_splits, mrr_report, sorted_for_groups)
 from .config import MAX_AUTO_TRAIN_PUBS
+from .grid import load_best_params, load_best_selection
 from .train import add_data_arguments
 
 METRIC = f"MRR@{TOP_K}"
@@ -248,8 +249,9 @@ def main(argv=None) -> int:
         p = sub.add_parser(name)
         add_data_arguments(p)
         if name != "identifier-ablation":
-            p.add_argument("--feature-set", choices=FEATURE_SET_CHOICES,
-                           help=f"V2 feature set from Parquet metadata (default: {DEFAULT_FEATURE_SET})")
+            p.add_argument("--feature-set", choices=(*FEATURE_SET_CHOICES, "auto"),
+                           help=f"V2 feature set from Parquet metadata (default: {DEFAULT_FEATURE_SET}), "
+                                "or 'auto' to load best_selection.json from --out-dir")
             p.add_argument("--exclude-features", default="", help="comma-separated feature columns to leave out")
         p.add_argument("--max-auto-pubs", type=int, default=MAX_AUTO_TRAIN_PUBS,
                        help="max automatically labeled train publications (all manual ones are kept); 0 = all")
@@ -262,30 +264,48 @@ def main(argv=None) -> int:
             p.add_argument("--models", default="",
                            help=f"comma-separated models to compare (default: all installed from {','.join(MODEL_NAMES)})")
         if name == "tune":
-            p.add_argument("--model", required=True, choices=MODEL_NAMES)
+            p.add_argument("--model", required=True, choices=(*MODEL_NAMES, "auto"),
+                           help="model name, or 'auto' to load best_selection.json from --out-dir")
             p.add_argument("--trials", type=int, default=30)
         if name == "identifier-ablation":
-            p.add_argument("--model", default="hgb", choices=MODEL_NAMES)
-            p.add_argument("--params", default="{}", help="JSON of model hyper-parameters shared by all variants")
+            p.add_argument("--model", default="hgb", choices=(*MODEL_NAMES, "auto"),
+                           help="model name, or 'auto' to load best_selection.json from --out-dir")
+            p.add_argument("--params", default="{}",
+                           help="JSON of model hyper-parameters shared by all variants (or 'auto')")
     args = parser.parse_args(argv)
     features = args.features or DEFAULT_PATHS.feature_run()
+
+    model = getattr(args, "model", None)
+    feature_set = getattr(args, "feature_set", None)
+    if model == "auto" or feature_set == "auto":
+        best_model, best_fset = load_best_selection(args.out_dir)
+        if model == "auto":
+            model = best_model
+        if feature_set == "auto":
+            feature_set = best_fset
+        print(f"[AUTO] Resolved from {args.out_dir}: model={model}, feature_set={feature_set}", flush=True)
+
     if args.command == "identifier-ablation":
-        try:
-            params = json.loads(args.params)
-        except json.JSONDecodeError:
-            parser.error("--params must be a valid JSON object")
-        if not isinstance(params, dict):
-            parser.error("--params must be a JSON object")
-        identifier_ablation(features, args.splits, args.model, params, args.out_dir, args.seed,
+        if args.params.strip().lower() == "auto":
+            params = load_best_params(model, args.out_dir)
+            print(f"[AUTO] Loaded params for {model}: {params}", flush=True)
+        else:
+            try:
+                params = json.loads(args.params)
+            except json.JSONDecodeError:
+                parser.error("--params must be a valid JSON object (or 'auto')")
+            if not isinstance(params, dict):
+                parser.error("--params must be a JSON object")
+        identifier_ablation(features, args.splits, model, params, args.out_dir, args.seed,
                             args.labels, args.max_auto_pubs, args.strict, args.run_name)
         return 0
     exclude = [c for c in args.exclude_features.split(",") if c]
     if args.command == "compare":
         models = [m.strip() for m in args.models.split(",") if m.strip()] or None
-        compare(features, args.splits, args.out_dir, args.seed, exclude, args.feature_set, args.labels,
+        compare(features, args.splits, args.out_dir, args.seed, exclude, feature_set, args.labels,
                 args.max_auto_pubs, args.strict, args.run_name, models=models)
     else:
-        tune(features, args.splits, args.model, args.trials, args.out_dir, args.seed, exclude, args.feature_set,
+        tune(features, args.splits, model, args.trials, args.out_dir, args.seed, exclude, feature_set,
              args.labels, args.max_auto_pubs, args.strict, args.run_name)
     return 0
 
