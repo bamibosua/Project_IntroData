@@ -45,7 +45,7 @@ Project_IntroData/
 │   ├── input/
 │   │   └── milestone3/
 │   │       └── manual_labeling/     # Pre-committed team manual ground-truth CSVs (MUST KEEP)
-│   ├── milestone1/, milestone2/     # Pre-committed report/Jupyter Book measurements (clear before fresh runs)
+│   ├── milestone1/, milestone2/     # Pre-committed M1-M2 Jupyter Book measurements (clear before fresh runs)
 │   └── output/                      # Legacy report measurement snapshots (clear before fresh runs)
 └── src/
     ├── requirements.txt             # Unified Python dependencies (Milestones 1–3, CPU-only)
@@ -91,6 +91,8 @@ python3 -m venv .venv
 ```python
 !git clone https://github.com/bamibosua/Project_IntroData.git /content/Project_IntroData
 %cd /content/Project_IntroData
+# Clear pre-packaged M1-M2 Jupyter Book metrics before a fresh run (keep data/input/)
+!rm -rf data/milestone1 data/milestone2 data/output
 %pip install -r src/requirements.txt
 ```
 
@@ -103,19 +105,25 @@ python3 -m venv .venv
 ### 2.0 Mandatory `data/` Preparation Before Running Pipelines
 
 > **Read carefully before running any pipeline:**
-> 1. **Clear pre-packaged Jupyter Book / report measurement outputs:** Because this repository bundles summary/measurement snapshots under `data/` (`data/milestone1/`, `data/milestone2/`, `data/output/`) configured for the companion Jupyter Book report repository, you **must remove those output directories before starting a fresh end-to-end run** so stale checkpoints or metrics do not interfere with pipeline execution.
-> 2. **Keep `data/input/` intact (do NOT run `rm -rf data`):** The manual ground-truth label files required by Milestone 3 live in `data/input/milestone3/manual_labeling/` inside the repository. Deleting all of `data/` would wipe `data/input/milestone3/manual_labeling/` and break Milestone 3 labeling.
+> 1. **Clear pre-packaged M1–M2 Jupyter Book / report measurement outputs:** The companion Jupyter Book report only covers **Milestones 1 and 2** (Milestone 3 has no Jupyter Book report, so no `data/milestone3/` snapshot is pre-packaged in this repository). Before starting a fresh end-to-end run, you **must remove `data/milestone1/`, `data/milestone2/`, and legacy `data/output/`** so stale checkpoints or metrics do not interfere with pipeline execution.
+> 2. **Keep `data/input/` intact (do NOT run `!rm -rf data` or `rm -rf data`):** The manual ground-truth label files required by Milestone 3 live in `data/input/milestone3/manual_labeling/` inside the repository. Deleting all of `data/` would wipe `data/input/milestone3/manual_labeling/` and break Milestone 3 labeling.
 
 Run from `/content/Project_IntroData` (or the repository root locally) before a fresh run:
 
-**Google Colab / Linux / macOS:**
-```bash
-rm -rf data/milestone1 data/milestone2 data/milestone3 data/output
+**Google Colab (from `/content/Project_IntroData`):**
+```python
+%cd /content/Project_IntroData
+!rm -rf data/milestone1 data/milestone2 data/output
 ```
 
-**Windows PowerShell:**
+**Linux / macOS (from repo root):**
+```bash
+rm -rf data/milestone1 data/milestone2 data/output
+```
+
+**Windows PowerShell (from repo root):**
 ```powershell
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue data/milestone1, data/milestone2, data/milestone3, data/output
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue data/milestone1, data/milestone2, data/output
 ```
 
 Verify that `data/input/milestone3/manual_labeling/` still exists before continuing.
@@ -129,9 +137,12 @@ Verify that `data/input/milestone3/manual_labeling/` still exists before continu
 - **What it does:** Discovers arXiv metadata and all revision versions (`v1..vN`), extracts `.tex`/`.bib` source archives (filtering out figure binaries while preserving LaTeX `figure` environments and `\includegraphics` lines), and crawls Semantic Scholar reference metadata per paper.
 - **Outputs:** `data/input/milestone1/{group_ids.txt, id_ownership.csv, group_summary.json, papers_index.json}` and `data/milestone1/{discovery, papers, meta}`.
 
-```bash
-# On Colab (from /content/Project_IntroData/src) or locally from repo root:
-python src/run_m1.py
+```python
+# Google Colab (local disk) — omit %cd and leading ! when running locally from repo root
+%cd /content/Project_IntroData
+# Remove pre-packaged M1 Jupyter Book metrics if not already cleared (keep data/input/)
+!rm -rf data/milestone1 data/output
+!python src/run_m1.py
 ```
 
 ---
@@ -142,9 +153,13 @@ python src/run_m1.py
 - **What it does:** Runs all 4 stages in parallel per publication (`PARSE -> CLEANUP -> DEDUP_REF -> DEDUP_FULLTEXT`) over `data/milestone1/papers/<pub>/vN/` with crash-safe `_spool` checkpointing and deterministic sorted assembly.
 - **Outputs:** `data/milestone2/parsed_structure/`, `data/milestone2/cleaned_structure/`, `data/milestone2/reference_output/{bibtex.jsonl, reference_statistics.json}`, `data/milestone2/dedup_fulltext/{elements.jsonl, hierarchy.jsonl, coverage.jsonl, dedup_summary.json}`, and `data/milestone2/meta/{benchmarks, logs, reference_reports}`.
 
-```bash
+```python
+# Google Colab (local disk) — omit %cd and leading ! when running locally from repo root
+%cd /content/Project_IntroData
+# Remove pre-packaged M2 Jupyter Book metrics while keeping data/milestone1/ & data/input/
+!rm -rf data/milestone2 data/output
 # Default 2 workers (Colab CPU). Add --limit N --restart for a quick smoke test:
-python src/run_m2.py
+!python src/run_m2.py
 ```
 
 ---
@@ -153,30 +168,32 @@ python src/run_m2.py
 
 - **Entry point:** [`src/pipeline_m3_colab.ipynb`](src/pipeline_m3_colab.ipynb)
 - **Required inputs:** `data/input/milestone1/id_ownership.csv`, `data/input/milestone3/manual_labeling/`, `data/milestone1/`, and `data/milestone2/`.
-- **Execution model (Colab Free 12.7 GB RAM safe):** Run all commands from the **repository root** (`/content/Project_IntroData`). Each step runs as an independent child process (`python ...`) so the OS reclaims RAM between stages, while `--model auto`, `--feature-set auto`, and `--params auto` automatically propagate the validation winner from Stage 4's grid search and tuning:
+- **Execution model (Colab Free 12.7 GB RAM safe):** Run all commands from `/content/Project_IntroData` on Google Colab (or the local repository root by omitting `%cd` and the `!` prefix). Each step runs as an independent child process (`!python ...`) so the OS reclaims RAM between stages, while `--model auto`, `--feature-set auto`, and `--params auto` automatically propagate the validation winner from Stage 4's grid search and tuning:
 
-```bash
+```python
+%cd /content/Project_IntroData
+
 # Stage 1: Clean M1-M2 data and export sharded Parquet tables (papers, references, elements, hierarchy, bibtex)
-python src/m3/cleaning/cleaning.py
-python src/m3/cleaning/verify_outputs.py
+!python src/m3/cleaning/cleaning.py
+!python src/m3/cleaning/verify_outputs.py
 
 # Stage 2: Consolidate manual labels, run deterministic auto-labeling, validate quotas, and split by publication
-python -m src.m3.labeling.run_m3_labeling
+!python -m src.m3.labeling.run_m3_labeling
 
 # Stage 3: Build within-publication candidate pairs, entry_index.parquet, and E1-E7 feature sets
-python -m src.m3.features.run_feature_pipeline
+!python -m src.m3.features.run_feature_pipeline
 
 # Stage 4: Validation 6x7 grid search, identifier ablation, and hyperparameter tuning (train + valid only)
-python -m src.m3.matching_model.grid --strict
-python -m src.m3.matching_model.tuning identifier-ablation --model auto --strict
-python -m src.m3.matching_model.tuning tune --model auto --feature-set auto --max-auto-pubs 1000 --trials 10 --strict
+!python -m src.m3.matching_model.grid --strict
+!python -m src.m3.matching_model.tuning identifier-ablation --model auto --strict
+!python -m src.m3.matching_model.tuning tune --model auto --feature-set auto --max-auto-pubs 1000 --trials 10 --strict
 
 # Stage 4 (Final): Train final matcher, evaluate strictly on valid & test, write predictions.parquet, run stress tests
-python -m src.m3.matching_model.train --model auto --feature-set auto --params auto
-python -m src.m3.matching_model.evaluate --partition valid --strict --run-name final_valid
-python -m src.m3.matching_model.evaluate --partition test --strict --run-name final_test
-python -m src.m3.matching_model.predict --strict
-python -m src.m3.matching_model.experiments --partition test --strict
+!python -m src.m3.matching_model.train --model auto --feature-set auto --params auto
+!python -m src.m3.matching_model.evaluate --partition valid --strict --run-name final_valid
+!python -m src.m3.matching_model.evaluate --partition test --strict --run-name final_test
+!python -m src.m3.matching_model.predict --strict
+!python -m src.m3.matching_model.experiments --partition test --strict
 ```
 
 ---
@@ -482,7 +499,7 @@ All 42 combinations in `full_grid_model_x_fset.csv` reach `MRR@5 = 1.0000` (`MRR
 ## 6. Troubleshooting
 
 - **Missing packages (`ModuleNotFoundError`):** Install [`src/requirements.txt`](src/requirements.txt) in the active environment and run Milestone 3 commands from the repository root (`Project_IntroData/`) using `python -m src.m3.*`.
-- **Stale outputs or collisions after cloning on Colab:** Remember to remove `data/milestone1`, `data/milestone2`, `data/milestone3`, and `data/output` before a fresh run, while **never deleting `data/input/milestone3/manual_labeling/`**.
+- **Stale outputs or collisions after cloning on Colab:** Run `!rm -rf data/milestone1 data/milestone2 data/output` in `/content/Project_IntroData` before a fresh M1–M3 run (or `!rm -rf data/milestone2 data/output` if starting from Milestone 2 in a fresh Colab runtime), while **never deleting `data/input/milestone3/manual_labeling/`**.
 - **Slow I/O on Colab:** Always clone and run on Colab's local disk (`/content/Project_IntroData`), never directly inside `/content/drive/...`.
 - **Colab Free RAM limits during M3:** Keep each `src.m3.*` stage as a separate `!python ...` subprocess call (as in [`src/pipeline_m3_colab.ipynb`](src/pipeline_m3_colab.ipynb)).
 - **Version control hygiene:** Never commit `.env`, API keys (`S2_API_KEY`), virtual environments, downloaded corpus folders, or `.parquet`/`.joblib` artifacts to Git.
