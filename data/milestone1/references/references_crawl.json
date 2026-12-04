@@ -1,0 +1,335 @@
+{
+  "scope": "references_module",
+  "started_at": "2026-12-03T11:10:42+00:00",
+  "finished_at": "2026-12-03T13:04:54+00:00",
+  "input_path": "/content/Project_IntroData/data/input/milestone1/papers_index.json",
+  "output_path": "/content/Project_IntroData/data/milestone1/papers",
+  "config": {
+    "cycle_sec": 1,
+    "wait_429_sec": 5,
+    "timeout_sec": 120,
+    "ram_sample_interval_sec": 0.5,
+    "batch_size": 200,
+    "truncation_min_refs": 500,
+    "max_other_retries": 3,
+    "max_429_retries": 8
+  },
+  "status": "failed",
+  "exit_code": 1,
+  "reason": "publications_incomplete",
+  "papers": {
+    "selected": 20000,
+    "attempted": 20000,
+    "newly_completed": 19948,
+    "ok": 18145,
+    "empty_refs": 1733,
+    "not_in_s2": 12,
+    "count_mismatch": 58,
+    "errors": 52,
+    "saved": 19948,
+    "completed": 19890,
+    "pending": 52
+  },
+  "selected_versions": 28451,
+  "references": {
+    "total": 706155,
+    "with_arxiv_id": 344099
+  },
+  "requests": {
+    "requests": 564,
+    "request_sec": 1034.9252369700034,
+    "bytes": 512429022,
+    "retries_429": 383,
+    "sleep_429_sec": 5629.797141230026,
+    "retries_other": 0,
+    "backoff_sec": 0.0,
+    "wait_sec": 15.095929189989192
+  },
+  "batches_started": 100,
+  "batch_splits": 4,
+  "time": {
+    "total_wall_sec": 6852.106,
+    "avg_wall_sec_per_attempted_publication": 0.343,
+    "note": "includes crawl/waits; excludes final telemetry write; not CPU time"
+  },
+  "memory": {
+    "scope": "current_process_rss",
+    "sampled_peak_rss_mb": 1227.674,
+    "sample_mean_rss_mb": 901.159,
+    "n_samples": 13681,
+    "sample_interval_sec": 0.5,
+    "status": "ok",
+    "error": null
+  },
+  "disk": {
+    "selected_output_bytes_before": 0,
+    "selected_output_bytes_after": 495147765,
+    "committed_reference_payload_bytes": 495147765,
+    "net_reference_output_change_bytes": 495147765,
+    "peak_disk_bytes": null,
+    "peak_disk_reason": "not_sampled"
+  },
+  "errors": [
+    {
+      "arxiv_id": "2511.15866",
+      "code": "retryable",
+      "message": "2511.15866/references offset=0: HTTP 429 retries exhausted; cooldown remaining: 35s"
+    },
+    {
+      "arxiv_id": "2601.19551",
+      "code": "retryable",
+      "message": "2601.19551/references offset=0: HTTP 429 retries exhausted; cooldown remaining: 35s"
+    },
+    {
+      "arxiv_id": "2511.15259",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15260",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15261",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15262",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15263",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15264",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15265",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15266",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15267",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15268",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15269",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15270",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15271",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15272",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15273",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15274",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15275",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15276",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15277",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15278",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15279",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15280",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15281",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15282",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15283",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15284",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15285",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15286",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15287",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15288",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15289",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15290",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15291",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15292",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15293",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15294",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15295",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15296",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15297",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15298",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15299",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15300",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15301",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15302",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15303",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15304",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15305",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15306",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15307",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    },
+    {
+      "arxiv_id": "2511.15308",
+      "code": "retryable",
+      "message": "batch[50]: HTTP 429 retries exhausted; cooldown remaining: 60s"
+    }
+  ],
+  "warnings": []
+}

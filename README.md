@@ -44,8 +44,9 @@ Project_IntroData/
 ├── data/
 │   ├── input/
 │   │   └── milestone3/
-│   │       └── manual_labeling/     # Pre-committed team manual ground-truth CSVs (MUST KEEP)
-│   └── milestone1/, milestone2/     # Pre-committed M1-M2 Jupyter Book measurements (clear before fresh runs)
+│   │       └── manual_labeling/     # Pre-committed manual ground-truth CSVs (Minh_Hang, Trong_Nhan, Vinh_Nguyen, Yen_Vy - MUST KEEP)
+│   ├── milestone1/                  # Pre-committed M1 Jupyter Book measurements (clear before fresh runs)
+│   └── milestone2/                  # Pre-committed M2 Jupyter Book measurements (clear before fresh runs)
 └── src/
     ├── requirements.txt             # Unified Python dependencies (Milestones 1-3, CPU-only)
     ├── run_m1.py                    # Milestone 1 CLI orchestrator (discovery + source download + S2 references)

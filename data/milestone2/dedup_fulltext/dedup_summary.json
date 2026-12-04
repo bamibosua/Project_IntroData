@@ -1,0 +1,180 @@
+{
+  "stage": "m2_parallel_pipeline",
+  "workers": 2,
+  "publications": 20000,
+  "resumed_publications": 0,
+  "publication_status": {
+    "ok": 18617,
+    "empty": 1382,
+    "failed": 1
+  },
+  "parse_status_counts": {
+    "ok": 24641,
+    "partial": 2034,
+    "failed": 192,
+    "empty": 1582
+  },
+  "parse_success_rate_pct": 86.61,
+  "failures": [
+    {
+      "publication": "2601-19689",
+      "error": "STAGE_TIMEOUT: Publication timed out after 180.0s (limit=180s)"
+    }
+  ],
+  "coverage": {
+    "versions": 26223,
+    "versions_with_elements": 24641,
+    "empty_versions": 1582
+  },
+  "references": {
+    "raw": 1221428,
+    "unique": 857972,
+    "bib_entries_seen": 4164751,
+    "bib_entries_skipped_uncited": 3260829
+  },
+  "all_publications": {
+    "publications": 18617,
+    "nodes_before": 15324402,
+    "nodes_after": 11708587,
+    "nodes_removed": 3615815,
+    "node_reduction_pct": 23.6,
+    "leaves_before": 10709781,
+    "leaves_after": 8172733,
+    "leaves_removed": 2537048,
+    "leaf_reduction_pct": 23.69,
+    "hierarchy_edges": 15324402,
+    "by_kind": {
+      "heading": {
+        "before": 639794,
+        "after": 467240,
+        "reduction_pct": 26.97
+      },
+      "paragraph": {
+        "before": 3594480,
+        "after": 2779240,
+        "reduction_pct": 22.68
+      },
+      "sentence": {
+        "before": 9180038,
+        "after": 7013812,
+        "reduction_pct": 23.6
+      },
+      "block_formula": {
+        "before": 1264609,
+        "after": 945283,
+        "reduction_pct": 25.25
+      },
+      "figure": {
+        "before": 174189,
+        "after": 140145,
+        "reduction_pct": 19.54
+      },
+      "table": {
+        "before": 90945,
+        "after": 73493,
+        "reduction_pct": 19.19
+      },
+      "list": {
+        "before": 86810,
+        "after": 67412,
+        "reduction_pct": 22.35
+      },
+      "item": {
+        "before": 293537,
+        "after": 221962,
+        "reduction_pct": 24.38
+      }
+    }
+  },
+  "multi_version_publications": {
+    "publications": 5300,
+    "nodes_before": 8400825,
+    "nodes_after": 4785010,
+    "nodes_removed": 3615815,
+    "node_reduction_pct": 43.04,
+    "leaves_before": 5844353,
+    "leaves_after": 3307305,
+    "leaves_removed": 2537048,
+    "leaf_reduction_pct": 43.41,
+    "hierarchy_edges": 8400825,
+    "by_kind": {
+      "heading": {
+        "before": 347252,
+        "after": 174698,
+        "reduction_pct": 49.69
+      },
+      "paragraph": {
+        "before": 1997499,
+        "after": 1182259,
+        "reduction_pct": 40.81
+      },
+      "sentence": {
+        "before": 4980606,
+        "after": 2814380,
+        "reduction_pct": 43.49
+      },
+      "block_formula": {
+        "before": 722590,
+        "after": 403264,
+        "reduction_pct": 44.19
+      },
+      "figure": {
+        "before": 92309,
+        "after": 58265,
+        "reduction_pct": 36.88
+      },
+      "table": {
+        "before": 48848,
+        "after": 31396,
+        "reduction_pct": 35.73
+      },
+      "list": {
+        "before": 48340,
+        "after": 28942,
+        "reduction_pct": 40.13
+      },
+      "item": {
+        "before": 163381,
+        "after": 91806,
+        "reduction_pct": 43.81
+      }
+    }
+  },
+  "issues_by_stage": {
+    "PARSE": {
+      "warning": 2034,
+      "error": 192,
+      "publications": 1653,
+      "top_codes": {
+        "PARSE_PARTIAL": 2034,
+        "PARSE_FAILED": 192
+      }
+    },
+    "CLEANUP": {
+      "warning": 0,
+      "error": 2034,
+      "publications": 1503,
+      "top_codes": {
+        "CLEANUP_FAILED": 2034
+      }
+    },
+    "DEDUP_REF": {
+      "warning": 23679,
+      "error": 335,
+      "publications": 3119,
+      "top_codes": {
+        "MERGED_METADATA_CONFLICT": 14176,
+        "CITE_KEY_CONFLICT_ACROSS_VERSIONS": 9251,
+        "CITE_KEY_CONFLICT_IN_VERSION": 278,
+        "IDENTIFIER_REPEATED_AFTER_DEDUP": 235,
+        "BIBTEX_KEY_CASE_COLLISION": 56
+      }
+    },
+    "DEDUP_FULLTEXT": {
+      "warning": 0,
+      "error": 0,
+      "publications": 0,
+      "top_codes": {}
+    }
+  }
+}

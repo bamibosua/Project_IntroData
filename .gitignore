@@ -74,25 +74,53 @@ Desktop.ini
 # Shared configuration, documentation and tests remain versioned.
 # Do not ignore *.json, tests/, README.md or .gitignore globally.
 
-# Selected measurement inputs for Jupyter Book
+# Ignore data/ by default; keep M3 manual labels and M1-M2 Jupyter Book measurement files
 !/data/
-/data/**
-!/data/milestone1/
-!/data/milestone1/discovery/
-!/data/milestone1/discovery/smart_summary.json
-!/data/milestone1/discovery/benchmark_sessions.jsonl
-!/data/milestone1/meta/
-!/data/milestone1/meta/download/
-!/data/milestone1/meta/download/download_status.json
-!/data/milestone1/meta/download/download_summary.json
-!/data/milestone1/meta/references/
-!/data/milestone1/meta/references/crawl_log.jsonl
-!/data/milestone1/meta/benchmarks/
-!/data/milestone2/
-!/data/milestone2/meta/
-!/data/milestone2/meta/benchmarks/
+/data/*
 
-/src/milestone3_feature_engineering/input/
-/src/milestone3_feature_engineering/m3-cleaning/
-/src/milestone3_feature_engineering/manual_labeling/
-/src/milestone3_feature_engineering/output/
+!/data/input/
+/data/input/*
+!/data/input/milestone3/
+/data/input/milestone3/*
+!/data/input/milestone3/manual_labeling/
+!/data/input/milestone3/manual_labeling/**
+
+!/data/milestone1/
+/data/milestone1/*
+!/data/milestone1/benchmark/
+/data/milestone1/benchmark/*
+!/data/milestone1/benchmark/m1_benchmark.json
+!/data/milestone1/downloader/
+/data/milestone1/downloader/*
+!/data/milestone1/downloader/download_status.json
+!/data/milestone1/downloader/download_summary.json
+!/data/milestone1/entry_discovery/
+/data/milestone1/entry_discovery/*
+!/data/milestone1/entry_discovery/discovered_papers_with_revised_dates.json
+!/data/milestone1/entry_discovery/smart_summary.json
+!/data/milestone1/references/
+/data/milestone1/references/*
+!/data/milestone1/references/references_crawl.json
+
+!/data/milestone2/
+/data/milestone2/*
+!/data/milestone2/benchmark/
+/data/milestone2/benchmark/*
+!/data/milestone2/benchmark/m2_benchmark.json
+!/data/milestone2/cleanup_error/
+/data/milestone2/cleanup_error/*
+!/data/milestone2/cleanup_error/cleanup_errors.jsonl
+!/data/milestone2/dedup_fulltext/
+/data/milestone2/dedup_fulltext/*
+!/data/milestone2/dedup_fulltext/dedup_fulltext_errors.jsonl
+!/data/milestone2/dedup_fulltext/dedup_summary.json
+!/data/milestone2/parse/
+/data/milestone2/parse/*
+!/data/milestone2/parse/parse_errors.jsonl
+!/data/milestone2/references/
+/data/milestone2/references/*
+!/data/milestone2/references/dedup_ref_errors.jsonl
+!/data/milestone2/references/no_reference_paper_ids.json
+!/data/milestone2/references/reference_field_errors.json
+!/data/milestone2/references/reference_processing_summary.json
+!/data/milestone2/references/reference_statistics.json
