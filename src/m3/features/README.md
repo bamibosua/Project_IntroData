@@ -159,5 +159,3 @@ The pipeline extracts hints from structured citation keys such as `smith2020deep
 | `bib_doi_arxiv_year` | The preprint year derived from the arXiv DOI, or `null`. | Helps trace the source of the inferred year during review. |
 
 The three keys and two diagnostic fields support data joins and output checks. The model selects feature columns from sets E1–E7.
-
-See the [feature evaluation report](evaluate.md) for coverage, ROC-AUC, and comparisons across feature sets.
